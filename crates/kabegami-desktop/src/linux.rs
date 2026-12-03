@@ -1,17 +1,8 @@
 //! Linux is best effort: each desktop (GNOME, KDE, Hyprland...) needs its own code.
+//! Every method answers `Unsupported` until then (the trait's defaults).
 
-use std::path::Path;
-
-use crate::{Desktop, DesktopError, Monitor};
+use crate::Desktop;
 
 pub struct LinuxDesktop;
 
-impl Desktop for LinuxDesktop {
-    fn monitors(&self) -> Result<Vec<Monitor>, DesktopError> {
-        Err(DesktopError::Unsupported)
-    }
-
-    fn set_wallpaper(&self, _monitor_id: &str, _image: &Path) -> Result<(), DesktopError> {
-        Err(DesktopError::Unsupported)
-    }
-}
+impl Desktop for LinuxDesktop {}

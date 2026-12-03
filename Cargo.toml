@@ -12,6 +12,10 @@ license = "GPL-3.0-or-later"
 [profile.dev.package."*"]
 opt-level = 3
 
+# The wallpaper transition computes every pixel of every frame: unoptimised, it stutters.
+[profile.dev.package.kabegami-desktop]
+opt-level = 3
+
 [profile.release]
 codegen-units = 1
 lto = true

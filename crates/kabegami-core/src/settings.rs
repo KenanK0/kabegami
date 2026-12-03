@@ -23,7 +23,49 @@ impl Ratio {
     pub fn value(&self) -> f64 {
         f64::from(self.width) / f64::from(self.height)
     }
+
+    /// The reduced ratio of a size: 1920×1080 gives 16:9, 3440×1440 gives 43:18.
+    pub fn of(width: u32, height: u32) -> Self {
+        let (mut a, mut b) = (width, height);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        let gcd = a.max(1);
+        Self::new(width / gcd, height / gcd)
+    }
+
+    /// Whether Wallhaven's `ratios` search parameter accepts this ratio.
+    pub fn is_wallhaven(&self) -> bool {
+        WALLHAVEN_RATIOS.contains(self)
+    }
+
+    /// The Wallhaven ratio closest to this one, if one is within 5 % (a 3440×1440 screen is
+    /// searched as 21:9).
+    pub fn nearest_wallhaven(&self) -> Option<Ratio> {
+        WALLHAVEN_RATIOS
+            .iter()
+            .map(|r| (*r, (r.value() - self.value()).abs() / self.value()))
+            .filter(|(_, gap)| *gap <= 0.05)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(r, _)| r)
+    }
 }
+
+/// The only ratios Wallhaven's search understands.
+pub const WALLHAVEN_RATIOS: [Ratio; 12] = [
+    Ratio::new(16, 9),
+    Ratio::new(16, 10),
+    Ratio::new(21, 9),
+    Ratio::new(32, 9),
+    Ratio::new(48, 9),
+    Ratio::new(9, 16),
+    Ratio::new(10, 16),
+    Ratio::new(9, 18),
+    Ratio::new(1, 1),
+    Ratio::new(3, 2),
+    Ratio::new(4, 3),
+    Ratio::new(5, 4),
+];
 
 /// What a work is. The kind decides which Wallhaven categories are searched and whether
 /// screenshots are acceptable.
@@ -167,6 +209,8 @@ pub enum SettingsError {
     NoRatio,
     #[error("an aspect ratio cannot have a zero side")]
     ZeroRatio,
+    #[error("the wallpaper cannot change more often than once a minute")]
+    ZeroInterval,
 }
 
 impl EngineConfig {
@@ -214,6 +258,154 @@ impl EngineConfig {
         }
         if self.works.iter().filter(|w| w.is_discovery()).count() > 1 {
             errors.push(SettingsError::SeveralDiscoveries);
+        }
+        errors
+    }
+}
+
+impl EngineConfig {
+    /// The config used for the given screen sizes: each screen's exact ratio and its nearest
+    /// Wallhaven ratio are accepted too, so every screen gets pictures of its own shape.
+    pub fn for_screens(&self, sizes: &[(u32, u32)]) -> Self {
+        let mut config = self.clone();
+        for &(width, height) in sizes {
+            if width == 0 || height == 0 {
+                continue;
+            }
+            let exact = Ratio::of(width, height);
+            for ratio in std::iter::once(exact).chain(exact.nearest_wallhaven()) {
+                if !config.defaults.ratios.contains(&ratio) {
+                    config.defaults.ratios.push(ratio);
+                }
+            }
+        }
+        config
+    }
+
+    /// The ratios to send to Wallhaven's search, which only knows a fixed list: the others are
+    /// replaced by their nearest known ratio, or dropped.
+    pub fn search_ratios(&self) -> Vec<Ratio> {
+        let mut ratios = Vec::new();
+        for ratio in &self.defaults.ratios {
+            let searched = if ratio.is_wallhaven() {
+                Some(*ratio)
+            } else {
+                ratio.nearest_wallhaven()
+            };
+            if let Some(r) = searched.filter(|r| !ratios.contains(r)) {
+                ratios.push(r);
+            }
+        }
+        ratios
+    }
+}
+
+/// How often and how the wallpaper changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RotationSettings {
+    pub interval_minutes: u32,
+    /// Also change it when the session is unlocked.
+    pub on_unlock: bool,
+    pub mode: crate::rotation::Mode,
+    /// No automatic change while paused (Next still works).
+    pub paused: bool,
+    /// Kabegami's own transition between wallpapers ("develop") instead of an instant change.
+    pub transition: bool,
+}
+
+impl Default for RotationSettings {
+    fn default() -> Self {
+        Self {
+            interval_minutes: 1,
+            on_unlock: true,
+            mode: crate::rotation::Mode::default(),
+            paused: false,
+            transition: true,
+        }
+    }
+}
+
+/// When new wallpapers are downloaded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadMode {
+    /// In the background, silently.
+    Automatic,
+    /// Only with "Download now".
+    Manual,
+    /// In the background, with a notification summing up what came in.
+    #[default]
+    AutomaticWithSummary,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DownloadSettings {
+    pub mode: DownloadMode,
+}
+
+/// Everything the user can set, saved as `settings.json` in the app's data folder. Missing
+/// fields take their default and unknown ones are ignored, so the file survives app updates.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub engine: EngineConfig,
+    /// The wallpaper folder; `None` means the default one (`Pictures\Kabegami`).
+    pub images_dir: Option<std::path::PathBuf>,
+    pub rotation: RotationSettings,
+    pub downloads: DownloadSettings,
+    pub start_with_system: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            engine: EngineConfig::default(),
+            images_dir: None,
+            rotation: RotationSettings::default(),
+            downloads: DownloadSettings::default(),
+            start_with_system: true,
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsFileError {
+    #[error("cannot read {0}: {1}")]
+    Io(std::path::PathBuf, std::io::Error),
+    #[error("{0} is not valid: {1}")]
+    Json(std::path::PathBuf, serde_json::Error),
+}
+
+impl AppSettings {
+    /// `Ok(None)` when the file does not exist yet (first launch).
+    pub fn load(path: &std::path::Path) -> Result<Option<Self>, SettingsFileError> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(SettingsFileError::Io(path.to_path_buf(), err)),
+        };
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| SettingsFileError::Json(path.to_path_buf(), e))
+    }
+
+    /// Writes through a temporary file, so a crash never leaves half a file.
+    pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(&tmp, path)
+    }
+
+    pub fn validate(&self) -> Vec<SettingsError> {
+        let mut errors = self.engine.validate();
+        if self.rotation.interval_minutes == 0 {
+            errors.push(SettingsError::ZeroInterval);
         }
         errors
     }

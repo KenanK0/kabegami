@@ -9,18 +9,26 @@ keyboard, and never shows fanservice.
 
 ## Status
 
-Steps 1 and 2 of 6 are done:
-- the Rust workspace is in place;
+Steps 1 to 3 of 6 are done:
 - the engine works and behaves like the Python fetcher:
   - Wallhaven client, filters, SQLite library, downloads, collection recheck, rotation, and the
     import of the Python data;
-  - 84 tests;
-  - real runs give the same files and refusals as the Python.
+  - 90 tests;
+  - real runs give the same files and refusals as the Python;
+- Kabegami now runs the wallpaper instead of the Windows slideshow:
+  - it lives in the tray and starts with Windows;
+  - it changes the wallpaper every minute (the default) and on unlock, with a transition of its
+    own: the new picture comes up like a photograph being developed, darkest tones first;
+  - it downloads on its own: daily for the first week, then every 3 days, and never on battery
+    saver or a metered connection.
 
-Next: step 3, where Kabegami takes over the wallpaper from the Windows slideshow.
+The tray menu is the only control for now: Next, Previous, Favourite, Ban, View on Wallhaven,
+Pause, Download now. The keyboard palette comes at step 4, the interface at step 5.
 
-Until Kabegami replaces it, the original Python fetcher in [legacy/](legacy/) keeps filling the
-wallpaper folder.
+The Python fetcher in [legacy/](legacy/) is replaced: Kabegami imported its data and renamed its
+`state.json`. Don't run it any more.
+
+Data and logs live in `%APPDATA%\Kabegami`. The wallpapers stay where they are.
 
 ## Develop
 
@@ -32,6 +40,13 @@ npm run tauri dev               # run the app
 cargo test -p kabegami-core     # engine tests
 npm run check                   # type-check the UI
 
+# the everyday app: build it, then run it once; it then starts with Windows, in the tray
+npm run build; cargo build --release -p kabegami
+.\target\release\kabegami.exe --hidden
+
+# the platform layer alone: screens, slideshow state, battery saver, metered connection
+cargo run -p kabegami-desktop --example screens
+
 # one real download run into a scratch folder (never the real wallpaper folder)
 cargo run -p kabegami-core --example fetch -- C:\Temp\kabegami-try "One Piece"
 ```
@@ -41,10 +56,10 @@ cargo run -p kabegami-core --example fetch -- C:\Temp\kabegami-try "One Piece"
 | Path | What it is |
 |---|---|
 | `crates/kabegami-core/` | The engine: sources, content filters, library (SQLite), downloads, rotation. No UI, no OS calls. |
-| `crates/kabegami-desktop/` | The platform layer: list screens, apply a wallpaper per screen. |
+| `crates/kabegami-desktop/` | The platform layer: list screens, apply a wallpaper per screen, stop the Windows slideshow, watch unlock, screen and sleep events. |
 | `src-tauri/` | The desktop app: tray, windows, shortcut, scheduler. |
 | `ui/` | The interface (Svelte 5 + TypeScript). |
-| `legacy/` | The original Python fetcher, kept working until Kabegami takes over. |
+| `legacy/` | The original Python fetcher, replaced by Kabegami since step 3. |
 | `docs/SPEC.md` | What Kabegami does and why. |
 | `docs/ROADMAP.md` | The build steps to v1, what is done, and how each step is checked. |
 

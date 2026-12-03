@@ -28,7 +28,11 @@ behind `kabegami-desktop`'s `Desktop` trait.
 - **Kabegami replaces the Windows slideshow.** It lives in the tray, starts with Windows, and picks
   and applies each wallpaper itself.
 - **Rotation**:
-  - every minute by default (a user setting) and on every unlock;
+  - every minute by default (a user setting) and on every unlock; never while the session is
+    locked, since nobody sees it;
+  - **its own transition, "develop"**: the new wallpaper comes up like a photograph in the
+    developer bath, darkest tones first, then the mid-tones, then the highlights, in soft patches
+    that follow the picture's shapes (1.6 s). It can be turned off;
   - a shuffle with no repeats: every wallpaper is shown once before any comes back;
   - never the same work twice in a row;
   - favourites come back about twice as often.

@@ -10,5 +10,6 @@ pub mod legacy_import;
 pub mod library;
 pub mod recheck;
 pub mod rotation;
+pub mod schedule;
 pub mod settings;
 pub mod wallhaven;

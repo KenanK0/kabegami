@@ -19,7 +19,41 @@ pub const DB_FILENAME: &str = "library.db";
 /// After this many failed downloads of the same wallpaper (over several runs), give up on it.
 pub const MAX_DOWNLOAD_FAILURES: u32 = 3;
 
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
+
+/// Step 3: favourites, remembered screens, what was shown where, and small app values.
+const SCHEMA_V2: &str = "
+ALTER TABLE images ADD COLUMN favourite INTEGER NOT NULL DEFAULT 0;
+
+-- Small values the app keeps between runs (rotation state, last download...), as JSON or text.
+CREATE TABLE meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+) WITHOUT ROWID;
+
+-- Every screen ever plugged in: their shapes are added to the searches.
+CREATE TABLE screens (
+    id        TEXT PRIMARY KEY,
+    width     INTEGER NOT NULL,
+    height    INTEGER NOT NULL,
+    last_seen TEXT NOT NULL
+) WITHOUT ROWID;
+
+-- Each wallpaper change is a round: one picture per screen. Kept for Previous and the history.
+CREATE TABLE history (
+    round    INTEGER NOT NULL,
+    screen   TEXT NOT NULL,
+    image_id TEXT NOT NULL,
+    shown_at TEXT NOT NULL,
+    PRIMARY KEY (round, screen)
+);
+";
+
+/// The reason recorded when the user bans a wallpaper.
+pub const BANNED: &str = "banned";
+
+/// Rounds of history kept.
+const HISTORY_ROUNDS: i64 = 1000;
 
 const SCHEMA_V1: &str = "
 CREATE TABLE images (
@@ -92,6 +126,8 @@ pub struct FileRecord {
     pub md5: Option<String>,
     /// In pixels; `None` when the file could not be read.
     pub size: Option<(u32, u32)>,
+    /// Kept forever, outside the work's cap, and shown twice as often.
+    pub favourite: bool,
 }
 
 /// A wallpaper that was refused, and why.
@@ -185,7 +221,7 @@ pub(crate) fn image_size(path: &Path) -> Option<(u32, u32)> {
         .ok()
 }
 
-const FILE_COLUMNS: &str = "id, work, filename, added_at, md5, width, height";
+const FILE_COLUMNS: &str = "id, work, filename, added_at, md5, width, height, favourite";
 
 /// What [`Library::open`] changed to match the folder.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -513,9 +549,16 @@ impl Library {
         Ok(Some(record.filename))
     }
 
-    /// Deletes the work's oldest wallpapers beyond `cap`. Returns their file names, oldest first.
+    /// Deletes the work's oldest wallpapers beyond `cap`. Favourites do not count and are never
+    /// deleted. Returns the file names, oldest first.
     pub fn enforce_cap(&mut self, work: &str, cap: u32) -> Result<Vec<String>> {
-        let ids = self.work_ids(work)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM images WHERE work = ?1 AND favourite = 0 ORDER BY added_at, seq",
+        )?;
+        let ids: Vec<String> = stmt
+            .query_map([work], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        drop(stmt);
         let excess = ids.len().saturating_sub(cap as usize);
         let mut removed = Vec::with_capacity(excess);
         for id in &ids[..excess] {
@@ -588,6 +631,98 @@ impl Library {
             }
         }
         Ok(())
+    }
+
+    // -- what the app remembers ----------------------------------------------------------------
+
+    pub fn set_favourite(&mut self, id: &str, favourite: bool) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE images SET favourite = ?2 WHERE id = ?1",
+            params![id, favourite],
+        )? > 0)
+    }
+
+    /// Deletes the wallpaper and refuses it for good. Returns its file name, if it was known.
+    pub fn ban(&mut self, id: &str) -> Result<Option<String>> {
+        let filename = self.delete(id)?;
+        self.reject(id, BANNED, None)?;
+        Ok(filename)
+    }
+
+    pub fn meta(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+            .optional()?)
+    }
+
+    pub fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
+    /// Remembers the screens plugged in now (`(id, width, height)`).
+    pub fn remember_screens(&mut self, screens: &[(String, u32, u32)]) -> Result<()> {
+        let now = utc_now_iso();
+        let tx = self.conn.transaction()?;
+        for (id, width, height) in screens {
+            tx.execute(
+                "INSERT INTO screens (id, width, height, last_seen) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (id) DO UPDATE SET width = excluded.width, height = excluded.height, last_seen = excluded.last_seen",
+                params![id, width, height, now],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The size of every screen ever seen.
+    pub fn screen_sizes(&self) -> Result<Vec<(u32, u32)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT DISTINCT width, height FROM screens ORDER BY width, height")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Records a wallpaper change (`(screen id, picture id)` per screen) and returns its round.
+    pub fn record_round(&mut self, picks: &[(String, String)]) -> Result<i64> {
+        let now = utc_now_iso();
+        let tx = self.conn.transaction()?;
+        let round: i64 =
+            tx.query_row("SELECT COALESCE(MAX(round), 0) + 1 FROM history", [], |r| {
+                r.get(0)
+            })?;
+        for (screen, image) in picks {
+            tx.execute(
+                "INSERT INTO history (round, screen, image_id, shown_at) VALUES (?1, ?2, ?3, ?4)",
+                params![round, screen, image, now],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM history WHERE round <= ?1",
+            [round - HISTORY_ROUNDS],
+        )?;
+        tx.commit()?;
+        Ok(round)
+    }
+
+    /// What a round showed, `(screen id, picture id)`.
+    pub fn round(&self, round: i64) -> Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT screen, image_id FROM history WHERE round = ?1 ORDER BY screen")?;
+        let rows = stmt.query_map([round], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn last_round(&self) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .query_row("SELECT MAX(round) FROM history", [], |r| r.get(0))?)
     }
 
     // -- internals -----------------------------------------------------------------------------
@@ -679,6 +814,7 @@ fn file_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileRecord> {
         added_at: row.get(3)?,
         md5: row.get(4)?,
         size,
+        favourite: row.get(7)?,
     })
 }
 
@@ -764,6 +900,9 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction()?;
     if version < 1 {
         tx.execute_batch(SCHEMA_V1)?;
+    }
+    if version < 2 {
+        tx.execute_batch(SCHEMA_V2)?;
     }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
     tx.commit()?;

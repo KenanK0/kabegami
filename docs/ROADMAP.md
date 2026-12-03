@@ -10,8 +10,8 @@ slideshow, then add the palette and the polished interface.
 |---|---|---|
 | 1 | Foundations | ✅ Done |
 | 2 | Rust engine, same behaviour as the Python | ✅ Done |
-| 3 | Windows integration: Kabegami replaces the slideshow | ⬜ Next |
-| 4 | Control palette (`Win+Alt+W`) | ⬜ |
+| 3 | Windows integration: Kabegami replaces the slideshow | ✅ Done |
+| 4 | Control palette (`Win+Alt+W`) | ⬜ Next |
 | 5 | Interface | ⬜ |
 | 6 | Polish: installer, updater, CI | ⬜ |
 
@@ -212,7 +212,7 @@ order (each one unblocks the tests of the next):
 
 ---
 
-## Step 3: Windows integration (Kabegami replaces the slideshow)
+## Step 3: Windows integration (Kabegami replaces the slideshow) ✅
 
 - **`kabegami-desktop/src/windows.rs`**, with the `windows` crate:
   - `IDesktopWallpaper` (COM): `GetMonitorDevicePathAt` gives each screen's stable id;
@@ -253,6 +253,73 @@ order (each one unblocks the tests of the next):
 - nothing is downloaded in battery saver (check the logs);
 - after a reboot, the app is in the tray;
 - the 680 existing files are imported without a single download.
+
+### Results (2026-12-03, on the real PC: a 1920×1080 laptop screen and a 1920×1080 Samsung)
+
+- **Import, first launch**: 680 files of 34 works, 83 refusals, 680 seen ids, 44 cursors,
+  nothing forgotten or adopted, no download. `state.json` is backed up and renamed.
+- **The slideshow** is off (`BackgroundType` 0) and stays off.
+- **Rotation**: a change every minute, on both screens, each with its own picture. Each change
+  takes about 3.3 s from start to end: 0.8 s to prepare, 1.6 s of transition, then the change
+  underneath.
+- **Checked by hand**: the transition, a change after `Win+L` and unlocking, the Samsung
+  unplugged and plugged back in, and the app back in the tray after a reboot.
+- **Battery saver**: the check runs before each automatic download; the first one is due on
+  2026-12-04.
+- **Memory**: 33 MB at rest (release build, no window open).
+- 95 tests: 90 for the engine, 5 for the transition.
+
+### How it was built
+
+- **No tokio**: the engine is synchronous, so the app runs one `kabegami-engine` thread that
+  receives every event (timer, tray, system, end of a download) as a `Command` on one channel.
+  Its state needs no lock. Downloads run on a `kabegami-fetch` thread with their own SQLite
+  connection, and are cancelled through `CancelFlag`.
+- **The slideshow**: `IDesktopWallpaper::SetWallpaper` leaves it running. Turning it off takes
+  `SystemParametersInfoW(SPI_SETDESKWALLPAPER)` plus `BackgroundType = 0` in the registry, done
+  once, before the first change.
+- **System events**: the hidden window is a real top-level window, because message-only windows
+  never receive broadcasts such as `WM_DISPLAYCHANGE`. Screen changes are acted on 3 s after the
+  last message.
+- **Library schema v2**:
+  - `images.favourite`: favourites are outside the cap, in downloads and in the recheck;
+  - `meta`: `installed_at`, `last_fetch_at`, `rotation_state`;
+  - `screens`: every screen ever plugged in;
+  - `history`: one round per change, the last 1 000 rounds, for Previous.
+- **Ban** = delete the file + refuse the id for good (reason `banned`).
+- **Searched ratios**: Wallhaven only accepts its own list (16x9, 21x9…). A screen's exact ratio
+  is accepted by `check_image`, and searched as the nearest Wallhaven ratio, within 5 %.
+- **Windows**: `tauri.conf.json` declares none. The main window is created when asked for and
+  destroyed when closed; closing it keeps the app in the tray, and only Quit exits.
+- **Start with Windows**: enabled again on every launch, so the entry always points at the exe
+  that last ran (debug, release or installed).
+- **First launch**: `--import-legacy <config.yaml>`, or, in a debug build, the repository's
+  `legacy/config.yaml` if its `state.json` is still there. `state.json` is copied to
+  `%APPDATA%\Kabegami\legacy-backup\`, then renamed `state.json.imported`. Its modification time
+  becomes `last_fetch_at`, so the import never triggers a download.
+- **Logs**: `%APPDATA%\Kabegami\logs\kabegami.<date>.log`, one file a day, 7 kept.
+- **Transition "develop"** (asked for during the checks: Windows changes the wallpaper at once):
+  - the pixel work is in `kabegami-desktop/src/transition.rs`, the same on every system and
+    tested: each pixel of the new picture turns over at a time set by its blurred tone (dark
+    first), with a soft front; 3 ms a 1920×1080 frame;
+  - `windows_overlay.rs` draws it on the desktop, the way live-wallpaper apps do: a window behind
+    the icons (a child of the `WorkerW` that Progman creates on message `0x052C`; on the 24H2
+    "raised desktop", a layered child of Progman placed below `SHELLDLL_DefView`, as Lively does);
+  - the window first shows the wallpaper already there (`GetWallpaper`, drawn as "fill"), the
+    real wallpaper is changed underneath, then the frames play, timed by `DwmFlush`;
+  - each screen is prepared on its own thread (decoding and scaling: ~0.8 s);
+  - wherever it cannot be shown, the change is instant. 24H2 is not tried yet (this PC runs 23H2).
+- **Locked session**: no change while locked; on unlock, the change waits 1 s for the lock screen
+  to fade, so the transition is seen.
+- **Plugging a screen** changes the wallpapers 3 s after the last message, unless the regular change
+  already covered every screen.
+- **Tray texts** follow the system language (FR/EN), in `src-tauri/src/i18n.rs`.
+- `cargo run -p kabegami-desktop --example screens [set|transition|span|stop-slideshow|watch|frame-time]`
+  tries the platform layer on its own.
+
+Known limits, left for later steps:
+- a screen change while paused still picks new wallpapers (a new screen needs one of its shape);
+- a portrait screen is never filled, because `atleast` (1920×1080) rules out portrait pictures.
 
 ---
 

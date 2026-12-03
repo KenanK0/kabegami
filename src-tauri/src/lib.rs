@@ -1,11 +1,196 @@
 //! Kabegami's desktop app: wires the engine (`kabegami-core`) and the platform layer
-//! (`kabegami-desktop`) to the tray, the windows and the scheduler. For now it only opens the
-//! main window; the tray, scheduler and palette arrive in steps 3 and 4 of the plan.
+//! (`kabegami-desktop`) to the tray, the windows and the scheduler.
+//!
+//! It lives in the tray. The main window is created only when asked for, and destroyed when
+//! closed, so the app stays light at rest. Launched with `--hidden` (at sign-in), it shows no
+//! window at all.
+
+mod engine;
+mod first_run;
+mod i18n;
+mod paths;
+mod tray;
+
+use std::path::PathBuf;
+use std::sync::mpsc;
+
+use engine::{Command, Engine};
+use kabegami_desktop::Watcher;
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_notification::NotificationExt;
+
+use crate::paths::Paths;
+
+struct Args {
+    hidden: bool,
+    import_legacy: Option<PathBuf>,
+}
+
+fn args() -> Args {
+    let mut args = Args {
+        hidden: false,
+        import_legacy: None,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--hidden" => args.hidden = true,
+            "--import-legacy" => args.import_legacy = it.next().map(PathBuf::from),
+            _ => {}
+        }
+    }
+    args
+}
+
+/// Shows the main window, creating it if it was closed.
+pub fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return;
+    }
+    let built = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+        .title("Kabegami")
+        .inner_size(1200.0, 800.0)
+        .min_inner_size(720.0, 480.0)
+        .build();
+    if let Err(err) = built {
+        tracing::error!("Cannot open the main window: {err}");
+    }
+}
+
+/// Logs go to `%APPDATA%\Kabegami\logs` (one file a day, the last 7 kept), and to the console in
+/// debug builds.
+fn init_logging(paths: &Paths) -> Option<tracing_appender::non_blocking::WorkerGuard> {
+    use tracing_subscriber::prelude::*;
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info,kabegami_lib=debug,kabegami_desktop=debug".into());
+    let appender = tracing_appender::rolling::Builder::new()
+        .rotation(tracing_appender::rolling::Rotation::DAILY)
+        .filename_prefix("kabegami")
+        .filename_suffix("log")
+        .max_log_files(7)
+        .build(&paths.logs)
+        .ok()?;
+    let (file, guard) = tracing_appender::non_blocking(appender);
+    let console =
+        cfg!(debug_assertions).then(|| tracing_subscriber::fmt::layer().with_target(false));
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .with_writer(file),
+        )
+        .with(console)
+        .init();
+    Some(guard)
+}
+
+/// Keeps what must live as long as the app.
+struct Running {
+    _log_guard: Option<tracing_appender::non_blocking::WorkerGuard>,
+    _watcher: Option<Watcher>,
+}
+
+fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let args = args();
+    let paths = Paths::new(app);
+    std::fs::create_dir_all(&paths.logs)?;
+    let log_guard = init_logging(&paths);
+    tracing::info!(
+        "Kabegami {} starting{}",
+        env!("CARGO_PKG_VERSION"),
+        if args.hidden { " (hidden)" } else { "" }
+    );
+
+    let startup = first_run::load_or_create(&paths, args.import_legacy)?;
+    for problem in startup.settings.validate() {
+        tracing::warn!("Setting to fix: {problem}");
+    }
+
+    // Start with the system, as the settings say. Enabling again on every launch points the entry
+    // at this exe, wherever it was moved or installed (a debug build registers the debug exe).
+    let autostart = app.autolaunch();
+    let result = if startup.settings.start_with_system {
+        autostart.enable()
+    } else if autostart.is_enabled().unwrap_or(false) {
+        autostart.disable()
+    } else {
+        Ok(())
+    };
+    if let Err(err) = result {
+        tracing::warn!("Cannot change the start with the system: {err}");
+    }
+
+    let (tx, rx) = mpsc::channel::<Command>();
+    let tray = tray::build(app, tx.clone())?;
+    let engine = Engine::new(
+        app.clone(),
+        tray,
+        paths.clone(),
+        startup.settings,
+        tx.clone(),
+    )?;
+    std::thread::Builder::new()
+        .name("kabegami-engine".into())
+        .spawn(move || engine.run(rx))?;
+
+    let events = tx.clone();
+    let watcher = kabegami_desktop::platform()
+        .watch(Box::new(move |event| {
+            let _ = events.send(Command::System(event));
+        }))
+        .map_err(|err| tracing::warn!("System events are not available: {err}"))
+        .ok();
+
+    app.manage(Running {
+        _log_guard: log_guard,
+        _watcher: watcher,
+    });
+
+    if let Some((files, works)) = startup.imported {
+        let body = format!("{files} {}", i18n::t("imported"));
+        let _ = app
+            .notification()
+            .builder()
+            .title("Kabegami")
+            .body(body)
+            .show();
+        tracing::info!("Imported {files} files of {works} works");
+    }
+    if !args.hidden {
+        show_main_window(app);
+    }
+    Ok(())
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        // First: a second launch only brings the running one forward.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            show_main_window(app)
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
-        .run(tauri::generate_context!())
-        .expect("error while running Kabegami");
+        .setup(|app| setup(app.handle()))
+        .build(tauri::generate_context!())
+        .expect("error while starting Kabegami");
+
+    app.run(|_app, event| {
+        // Closing the last window keeps Kabegami running in the tray; only Quit exits.
+        if let RunEvent::ExitRequested {
+            api, code: None, ..
+        } = event
+        {
+            api.prevent_exit();
+        }
+    });
 }

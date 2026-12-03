@@ -260,8 +260,10 @@ pub fn plan(
     let mut kept = BTreeMap::new();
     for work in &config.works {
         let group = survivors.remove(work.name.as_str()).unwrap_or_default();
-        let excess = group.len().saturating_sub(work.cap as usize);
-        for record in &group[..excess] {
+        // Favourites are outside the cap.
+        let capped: Vec<&FileRecord> = group.iter().filter(|r| !r.favourite).collect();
+        let excess = capped.len().saturating_sub(work.cap as usize);
+        for record in capped.into_iter().take(excess) {
             remove(
                 &mut removals,
                 record,
