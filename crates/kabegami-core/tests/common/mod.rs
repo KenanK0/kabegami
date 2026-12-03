@@ -93,6 +93,8 @@ pub struct FakeSource {
     /// Cancels the run during the n-th download (1-based), like Ctrl+C did in Python.
     pub cancel_on_download: Option<(usize, CancelFlag)>,
     pub calls: u32,
+    /// What the website's tag search page shows, for every query.
+    pub tag_page: Option<String>,
 }
 
 impl FakeSource {
@@ -108,6 +110,7 @@ impl FakeSource {
             id: id.into(),
             url: format!("https://w.example/full/{id}.png"),
             favorites: wall.favorites,
+            ..SearchItem::default()
         };
         let key = wall.query.map(String::from);
         let list = self.favorites.entry(key.clone()).or_default();
@@ -161,7 +164,7 @@ impl WallhavenApi for FakeSource {
         }
         let all = match search.sorting {
             Sorting::Toplist => &self.toplist,
-            Sorting::Favorites => &self.favorites,
+            Sorting::Favorites | Sorting::Relevance => &self.favorites,
         };
         let items = all.get(&query).cloned().unwrap_or_default();
         let last_page = items.len().div_ceil(self.page_size).max(1) as u32;
@@ -192,6 +195,10 @@ impl WallhavenApi for FakeSource {
 
     fn api_calls(&self) -> u32 {
         self.calls
+    }
+
+    fn tag_search_page(&mut self, _query: &str) -> Result<Option<String>, WallhavenError> {
+        Ok(self.tag_page.clone())
     }
 }
 

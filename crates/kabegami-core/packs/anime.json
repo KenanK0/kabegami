@@ -1,0 +1,30 @@
+{
+  "id": "anime",
+  "name": { "fr": "Anime", "en": "Anime" },
+  "about": {
+    "fr": "Dix-huit séries et réalisateurs, plus une découverte des fonds anime les plus aimés.",
+    "en": "Eighteen series and directors, plus a discovery of the most liked anime wallpapers."
+  },
+  "samples": ["rrz76w", "xl635v", "x621xo", "lyjvl2"],
+  "works": [
+    { "name": "One Piece", "kind": "anime", "tags": [1394] },
+    { "name": "Naruto", "kind": "anime", "tags": [78174, 541] },
+    { "name": "Demon Slayer", "kind": "anime", "tags": [84088] },
+    { "name": "Black Clover", "kind": "anime", "tags": [71091] },
+    { "name": "Fire Force", "kind": "anime", "tags": [87455] },
+    { "name": "Hunter x Hunter", "kind": "anime", "tags": [6051] },
+    { "name": "Jujutsu Kaisen", "kind": "anime", "tags": [108966] },
+    { "name": "Attack on Titan", "kind": "anime", "tags": [140] },
+    { "name": "My Hero Academia", "kind": "anime", "tags": [36796] },
+    { "name": "Bleach", "kind": "anime", "tags": [1405] },
+    { "name": "Tokyo Ghoul", "kind": "anime", "tags": [3108, 24992] },
+    { "name": "Chainsaw Man", "kind": "anime", "tags": [98223] },
+    { "name": "Arcane", "kind": "anime", "tags": [148392] },
+    { "name": "Makoto Shinkai", "kind": "anime", "tags": [7435, 54397, 81363, 140989] },
+    { "name": "Studio Ghibli", "kind": "anime", "tags": [1748] },
+    { "name": "Cyberpunk Edgerunners", "kind": "anime", "tags": [136548] },
+    { "name": "Frieren", "kind": "anime", "tags": [148110] },
+    { "name": "Violet Evergarden", "kind": "anime", "tags": [71508] },
+    { "name": { "fr": "Découverte", "en": "Discovery" }, "kind": "discovery", "tags": [] }
+  ]
+}

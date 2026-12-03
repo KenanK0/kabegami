@@ -50,6 +50,24 @@ export interface PaletteView {
   suggestion: Suggestion | null;
   empty: boolean;
   shortcut: string;
+  /** Unix ms of the next automatic change; null while paused or locked. */
+  nextChangeAt: number | null;
+  intervalMinutes: number;
+  fetch: FetchView;
+  /** Goes up whenever the collection changes. */
+  revision: number;
+}
+
+export interface FetchView {
+  running: boolean;
+  work: string | null;
+  worksDone: number;
+  worksTotal: number;
+  downloaded: number;
+  refused: number;
+  stopped: boolean;
+  lastAt: string | null;
+  nextAt: string | null;
 }
 
 export interface Info {

@@ -1,0 +1,14 @@
+{
+  "id": "cities",
+  "name": { "fr": "Villes", "en": "Cities" },
+  "about": {
+    "fr": "Villes vues d'en haut, lumières de nuit et architecture.",
+    "en": "Cityscapes, lights at night and architecture."
+  },
+  "samples": ["lmd95y", "xlq1rv", "ox19m9", "e8r9pk"],
+  "works": [
+    { "name": { "fr": "Villes", "en": "Cityscapes" }, "kind": "theme", "tags": [13] },
+    { "name": { "fr": "Lumières de la ville", "en": "City lights" }, "kind": "theme", "tags": [33462] },
+    { "name": { "fr": "Architecture", "en": "Architecture" }, "kind": "theme", "tags": [989] }
+  ]
+}

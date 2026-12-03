@@ -33,8 +33,12 @@ pub fn load_or_create(paths: &Paths, legacy_config: Option<PathBuf>) -> Result<S
     let (settings, imported) = match legacy_config {
         Some(path) => import_legacy(paths, &path)?,
         None => {
-            tracing::info!("First launch: starting with an empty collection");
-            (AppSettings::default(), None)
+            tracing::info!("First launch: the window offers the starter packs");
+            let settings = AppSettings {
+                setup_pending: true,
+                ..AppSettings::default()
+            };
+            (settings, None)
         }
     };
 

@@ -1,0 +1,26 @@
+{
+  "id": "games",
+  "name": { "fr": "Jeux vidéo", "en": "Video games" },
+  "about": {
+    "fr": "Quinze jeux aux grands paysages, captures du mode photo comprises.",
+    "en": "Fifteen games with great scenery, photo mode shots included."
+  },
+  "samples": ["qzxgmr", "e76ge8", "57o9j5", "po59x3"],
+  "works": [
+    { "name": "GTA", "kind": "game", "tags": [1516, 1508, 149658] },
+    { "name": "Red Dead Redemption", "kind": "game", "tags": [3089, 52665] },
+    { "name": "Ghost of Tsushima", "kind": "game", "tags": [69260] },
+    { "name": "Ghost of Yōtei", "kind": "game", "tags": [158961] },
+    { "name": "Apex Legends", "kind": "game", "tags": [82589] },
+    { "name": "The Witcher 3", "kind": "game", "tags": [2686] },
+    { "name": "Elden Ring", "kind": "game", "tags": [108698] },
+    { "name": "Cyberpunk 2077", "kind": "game", "tags": [2908] },
+    { "name": "Death Stranding", "kind": "game", "tags": [47532] },
+    { "name": "Sekiro", "kind": "game", "tags": [75945] },
+    { "name": "The Last of Us", "kind": "game", "tags": [1584, 54436] },
+    { "name": "Horizon", "kind": "game", "tags": [128654, 30159, 62723] },
+    { "name": "God of War", "kind": "game", "tags": [74168, 124064] },
+    { "name": "Black Myth Wukong", "kind": "game", "tags": [103205] },
+    { "name": "Hollow Knight", "kind": "game", "tags": [65226, 147680] }
+  ]
+}

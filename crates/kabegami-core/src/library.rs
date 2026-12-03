@@ -19,7 +19,7 @@ pub const DB_FILENAME: &str = "library.db";
 /// After this many failed downloads of the same wallpaper (over several runs), give up on it.
 pub const MAX_DOWNLOAD_FAILURES: u32 = 3;
 
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 
 /// Step 3: favourites, remembered screens, what was shown where, and small app values.
 const SCHEMA_V2: &str = "
@@ -64,6 +64,18 @@ CREATE TABLE image_tags (
 CREATE TRIGGER image_tags_follow_images AFTER DELETE ON images BEGIN
     DELETE FROM image_tags WHERE image_id = old.id;
 END;
+";
+
+/// Step 5: which work a banned wallpaper came from (for the Banned list), and the tag searches
+/// made when adding a work.
+const SCHEMA_V4: &str = "
+ALTER TABLE rejections ADD COLUMN work TEXT;
+
+CREATE TABLE tag_searches (
+    query TEXT PRIMARY KEY,  -- lowercased and trimmed
+    hits  TEXT NOT NULL,     -- JSON list of tag_search::TagHit
+    at    TEXT NOT NULL
+) WITHOUT ROWID;
 ";
 
 /// The reason recorded when the user bans a wallpaper; with the user's own reason it reads
@@ -154,6 +166,46 @@ pub struct FileRecord {
     pub size: Option<(u32, u32)>,
     /// Kept forever, outside the work's cap, and shown twice as often.
     pub favourite: bool,
+}
+
+/// A wallpaper the user banned.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BanRecord {
+    pub id: String,
+    /// The reason the user gave, if any.
+    pub why: Option<String>,
+    /// The work it came from (bans before step 5 do not know).
+    pub work: Option<String>,
+    pub at: String,
+    pub tags: Vec<String>,
+}
+
+/// One wallpaper change: what each screen showed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Round {
+    pub round: i64,
+    pub shown_at: String,
+    /// `(screen id, picture id)`.
+    pub picks: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkCount {
+    pub work: String,
+    pub wallpapers: u32,
+    pub favourites: u32,
+}
+
+/// A tag search's key: case and spaces do not matter.
+fn normal_query(query: &str) -> String {
+    query
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
 }
 
 /// A wallpaper that was refused, and why.
@@ -691,9 +743,104 @@ impl Library {
             None => self.tag_pairs(id)?,
         };
         let tags = tags.or(known.as_ref().map(|(n, i)| (n.as_slice(), i.as_slice())));
+        let work = self.file(id)?.map(|f| f.work);
         let filename = self.delete(id)?;
         self.reject(id, &ban_reason(why), tags)?;
+        if let Some(work) = work {
+            self.conn.execute(
+                "UPDATE rejections SET work = ?2 WHERE id = ?1",
+                params![id, work],
+            )?;
+        }
         Ok(filename)
+    }
+
+    /// Every ban, the latest first.
+    pub fn bans(&self) -> Result<Vec<BanRecord>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, reason, work, at FROM rejections
+             WHERE reason = ?1 OR reason LIKE ?2 ORDER BY at DESC, id",
+        )?;
+        let rows = stmt.query_map(params![BANNED, format!("{BANNED}:%")], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut bans = Vec::new();
+        for row in rows {
+            let (id, reason, work, at) = row?;
+            let why = reason
+                .strip_prefix(&format!("{BANNED}:"))
+                .map(|w| w.trim().to_string());
+            let tags = self
+                .rejection(&id)?
+                .and_then(|r| r.tag_names)
+                .unwrap_or_default();
+            bans.push(BanRecord {
+                id,
+                why,
+                work,
+                at,
+                tags,
+            });
+        }
+        Ok(bans)
+    }
+
+    /// Lifts a ban: the wallpaper may come back if a search finds it again. False if it was not
+    /// banned.
+    pub fn unban(&mut self, id: &str) -> Result<bool> {
+        if !self.rejection(id)?.is_some_and(|r| r.is_ban()) {
+            return Ok(false);
+        }
+        self.conn
+            .execute("DELETE FROM rejections WHERE id = ?1", [id])?;
+        self.conn.execute("DELETE FROM seen WHERE id = ?1", [id])?;
+        Ok(true)
+    }
+
+    /// For each work in the collection: its wallpapers and how many are favourites.
+    pub fn work_counts(&self) -> Result<Vec<WorkCount>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT work, COUNT(*), SUM(favourite) FROM images GROUP BY work ORDER BY work",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(WorkCount {
+                work: r.get(0)?,
+                wallpapers: r.get(1)?,
+                favourites: r.get::<_, Option<u32>>(2)?.unwrap_or(0),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// A tag search made less than `max_age` ago, as JSON.
+    pub fn cached_tag_search(
+        &self,
+        query: &str,
+        max_age: chrono::Duration,
+    ) -> Result<Option<String>> {
+        let since =
+            (chrono::Utc::now() - max_age).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT hits FROM tag_searches WHERE query = ?1 AND at >= ?2",
+                params![normal_query(query), since],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn store_tag_search(&mut self, query: &str, hits_json: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO tag_searches (query, hits, at) VALUES (?1, ?2, ?3)",
+            params![normal_query(query), hits_json, utc_now_iso()],
+        )?;
+        Ok(())
     }
 
     /// Adds the tags to a ban recorded without them (they were fetched afterwards).
@@ -859,6 +1006,37 @@ impl Library {
         Ok(self
             .conn
             .query_row("SELECT MAX(round) FROM history", [], |r| r.get(0))?)
+    }
+
+    /// Up to `limit` rounds before `before` (or the latest ones), the latest first.
+    pub fn history(&self, before: Option<i64>, limit: u32) -> Result<Vec<Round>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT round, shown_at, screen, image_id FROM history
+             WHERE round IN (SELECT DISTINCT round FROM history WHERE round < ?1
+                             ORDER BY round DESC LIMIT ?2)
+             ORDER BY round DESC, screen",
+        )?;
+        let rows = stmt.query_map(params![before.unwrap_or(i64::MAX), limit], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut rounds: Vec<Round> = Vec::new();
+        for row in rows {
+            let (round, shown_at, screen, image) = row?;
+            match rounds.last_mut() {
+                Some(last) if last.round == round => last.picks.push((screen, image)),
+                _ => rounds.push(Round {
+                    round,
+                    shown_at,
+                    picks: vec![(screen, image)],
+                }),
+            }
+        }
+        Ok(rounds)
     }
 
     // -- internals -----------------------------------------------------------------------------
@@ -1042,6 +1220,9 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     }
     if version < 3 {
         tx.execute_batch(SCHEMA_V3)?;
+    }
+    if version < 4 {
+        tx.execute_batch(SCHEMA_V4)?;
     }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
     tx.commit()?;

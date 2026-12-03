@@ -8,6 +8,7 @@
 //! ([`view`]).
 
 mod bans;
+mod collection;
 mod view;
 
 use std::collections::{HashMap, VecDeque};
@@ -16,7 +17,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use kabegami_core::fetch::{CancelFlag, Fetcher, WorkReport};
+use kabegami_core::fetch::{CancelFlag, FetchEvent, Fetcher, WorkReport};
 use kabegami_core::library::{Library, utc_now_iso};
 use kabegami_core::rotation::{Assignment, Picture, Rotation, RotationState, Screen};
 use kabegami_core::schedule;
@@ -80,8 +81,38 @@ pub enum Command {
     },
     TogglePause,
     DownloadNow,
+    CancelDownload,
     System(SystemEvent),
+    FetchProgress(FetchEvent),
     FetchDone(Result<Vec<WorkReport>, String>),
+    // -- from the window --
+    SetFavourite {
+        id: String,
+        on: bool,
+    },
+    /// On screen, it is replaced and can be undone like from the palette; elsewhere it is final.
+    BanPicture {
+        id: String,
+        why: Option<String>,
+    },
+    Unban {
+        id: String,
+    },
+    /// Shows a wallpaper of the collection on the main screen now.
+    ShowPicture {
+        id: String,
+    },
+    /// Changes some settings (objects are merged, lists replaced); answers with the settings
+    /// as saved, or every problem found.
+    UpdateSettings {
+        patch: serde_json::Value,
+        reply: Sender<Result<AppSettings, Vec<crate::window::Problem>>>,
+    },
+    /// Stops following a work; its wallpapers go too unless `keep_files`. Favourites stay.
+    RemoveWork {
+        name: String,
+        keep_files: bool,
+    },
 }
 
 pub struct Engine {
@@ -113,6 +144,10 @@ pub struct Engine {
     busy: bool,
     /// Thumbnails as `data:` URLs, by wallpaper id.
     thumb_urls: HashMap<String, String>,
+    /// The download of this session: running or the last one.
+    progress: crate::palette::FetchView,
+    /// Goes up whenever the collection changes.
+    revision: u64,
 }
 
 impl Engine {
@@ -157,6 +192,8 @@ impl Engine {
             suggestion: None,
             busy: false,
             thumb_urls: HashMap::new(),
+            progress: Default::default(),
+            revision: 0,
             settings,
         })
     }
@@ -225,7 +262,19 @@ impl Engine {
     }
 
     fn handle(&mut self, command: Command) {
-        tracing::debug!("{command:?}");
+        match &command {
+            // A patch can hold every work: its keys say enough.
+            Command::UpdateSettings { patch, .. } => {
+                let keys: Vec<&String> = patch
+                    .as_object()
+                    .map(|o| o.keys().collect())
+                    .unwrap_or_default();
+                tracing::debug!("UpdateSettings {keys:?}");
+            }
+            // One a picture: the download logs its own outcome.
+            Command::FetchProgress(_) => {}
+            command => tracing::debug!("{command:?}"),
+        }
         match command {
             Command::Navigate(steps) => self.navigate(steps),
             Command::ToggleFavourite { screen } => self.toggle_favourite(screen.as_deref()),
@@ -252,8 +301,25 @@ impl Engine {
                 self.publish();
             }
             Command::DownloadNow => self.start_fetch(true),
+            Command::CancelDownload => {
+                if let Some(cancel) = &self.fetching {
+                    tracing::info!("Download stopped by the user");
+                    cancel.cancel();
+                    self.progress.stopped = true;
+                    self.publish();
+                }
+            }
             Command::System(event) => self.on_system(event),
+            Command::FetchProgress(event) => self.fetch_progress(event),
             Command::FetchDone(result) => self.fetch_done(result),
+            Command::SetFavourite { id, on } => self.set_favourite(&id, on),
+            Command::BanPicture { id, why } => self.ban_picture(&id, why),
+            Command::Unban { id } => self.unban(&id),
+            Command::ShowPicture { id } => self.show_picture(&id),
+            Command::UpdateSettings { patch, reply } => {
+                let _ = reply.send(self.update_settings(patch));
+            }
+            Command::RemoveWork { name, keep_files } => self.remove_work(&name, keep_files),
         }
     }
 
@@ -614,7 +680,7 @@ impl Engine {
 
     // -- downloads -----------------------------------------------------------------------------
 
-    fn meta_time(&self, key: &str) -> Option<DateTime<Utc>> {
+    pub(super) fn meta_time(&self, key: &str) -> Option<DateTime<Utc>> {
         let text = self.library.meta(key).ok().flatten()?;
         DateTime::parse_from_rfc3339(&text)
             .ok()
@@ -655,6 +721,12 @@ impl Engine {
         };
         let cancel = CancelFlag::new();
         self.fetching = Some(cancel.clone());
+        self.progress = crate::palette::FetchView {
+            running: true,
+            works_total: config.works.len() as u32,
+            ..Default::default()
+        };
+        self.publish();
         self.announce_fetch =
             manual || self.settings.downloads.mode == DownloadMode::AutomaticWithSummary;
         if manual {
@@ -677,7 +749,11 @@ impl Engine {
                     let mut library = Library::open(&db, &images_dir, &config.work_names())
                         .map_err(|e| e.to_string())?;
                     let mut client = WallhavenClient::new(options);
+                    let events = tx.clone();
                     let reports = Fetcher::new(&config, &mut client, &mut library, cancel)
+                        .on_event(move |event| {
+                            let _ = events.send(Command::FetchProgress(event.clone()));
+                        })
                         .run()
                         .map_err(|e| e.to_string());
                     tracing::info!("{} API calls", client.api_calls());
@@ -691,8 +767,29 @@ impl Engine {
         }
     }
 
+    fn fetch_progress(&mut self, event: FetchEvent) {
+        match event {
+            FetchEvent::WorkStarted { work, .. } => self.progress.work = Some(work),
+            FetchEvent::Downloaded { .. } => {
+                self.progress.downloaded += 1;
+                self.revision += 1;
+            }
+            FetchEvent::Refused { .. } => self.progress.refused += 1,
+            FetchEvent::WorkFinished(_) => self.progress.works_done += 1,
+        }
+        self.publish();
+    }
+
     fn fetch_done(&mut self, result: Result<Vec<WorkReport>, String>) {
         self.fetching = None;
+        self.progress.running = false;
+        self.progress.work = None;
+        self.revision += 1;
+        if self.progress.stopped {
+            tracing::info!("Download run stopped");
+            self.publish();
+            return;
+        }
         match result {
             Ok(reports) => {
                 if let Err(err) = self.library.set_meta(LAST_FETCH_AT, &utc_now_iso()) {

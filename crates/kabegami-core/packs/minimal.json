@@ -1,0 +1,13 @@
+{
+  "id": "minimal",
+  "name": { "fr": "Minimal", "en": "Minimal" },
+  "about": {
+    "fr": "Peu de formes, beaucoup d'espace : de quoi laisser respirer le bureau.",
+    "en": "Few shapes and a lot of room, to let the desktop breathe."
+  },
+  "samples": ["6l7wp7", "21jyrm", "rqwpmj", "xew6xd"],
+  "works": [
+    { "name": { "fr": "Minimalisme", "en": "Minimalism" }, "kind": "theme", "tags": [2278] },
+    { "name": { "fr": "Abstrait", "en": "Abstract" }, "kind": "theme", "tags": [74] }
+  ]
+}

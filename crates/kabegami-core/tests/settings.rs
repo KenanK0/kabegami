@@ -117,3 +117,40 @@ fn file_names_parse_back() {
     assert_eq!(parse_filename("my own picture.jpg"), None);
     assert_eq!(parse_filename("[One Piece] abc.png.part"), None);
 }
+
+#[test]
+fn a_new_user_starts_with_the_strict_filter() {
+    let settings = kabegami_core::settings::AppSettings::default();
+    assert_eq!(settings.engine.blocklist.len(), 25);
+    assert!(settings.engine.blocklist.contains(&"bikini".to_string()));
+    assert!(!settings.setup_pending);
+}
+
+#[test]
+fn settings_saved_before_the_first_run_screen_are_past_it() {
+    // A step 4 settings file: no language, no setup flag, the user's own blocklist.
+    let json = r#"{"engine": {"blocklist": ["bikini"], "works": []}, "start_with_system": true}"#;
+    let settings: kabegami_core::settings::AppSettings = serde_json::from_str(json).unwrap();
+    assert!(!settings.setup_pending);
+    assert_eq!(settings.language, None);
+    assert_eq!(
+        settings.engine.blocklist,
+        ["bikini"],
+        "the user's list is kept as is"
+    );
+}
+
+#[test]
+fn the_strict_filter_is_the_fetchers_own() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../legacy/config.yaml");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let legacy =
+        kabegami_core::legacy_import::LegacyConfig::parse(&text, std::path::Path::new("."))
+            .unwrap();
+    assert_eq!(
+        legacy.config.blocklist,
+        kabegami_core::settings::STRICT_BLOCKLIST.map(String::from)
+    );
+}

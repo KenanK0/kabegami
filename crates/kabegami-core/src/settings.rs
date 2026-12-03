@@ -151,6 +151,35 @@ impl Work {
     }
 }
 
+/// The blocklist a new user starts with: the fetcher's own. Editable in the settings.
+pub const STRICT_BLOCKLIST: [&str; 25] = [
+    "bikini",
+    "swimwear",
+    "swimsuit",
+    "cleavage",
+    "boobs",
+    "breasts",
+    "underboob",
+    "sideboob",
+    "lingerie",
+    "underwear",
+    "panties",
+    "bra",
+    "ecchi",
+    "nude",
+    "nudity",
+    "topless",
+    "ass",
+    "thigh",
+    "thigh-highs",
+    "pantyhose",
+    "stockings",
+    "bunny suit",
+    "bunny girl",
+    "wet body",
+    "wet clothing",
+];
+
 /// Everything the fetcher needs to know.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EngineConfig {
@@ -357,17 +386,27 @@ pub struct AppSettings {
     pub downloads: DownloadSettings,
     pub shortcuts: ShortcutSettings,
     pub start_with_system: bool,
+    /// `fr` or `en`; `None` follows the system's language.
+    pub language: Option<String>,
+    /// A new user has not picked their starter packs and folder yet: the window opens on the
+    /// first-run screen. Settings saved without it are past that.
+    pub setup_pending: bool,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            engine: EngineConfig::default(),
+            engine: EngineConfig {
+                blocklist: STRICT_BLOCKLIST.map(String::from).to_vec(),
+                ..EngineConfig::default()
+            },
             images_dir: None,
             rotation: RotationSettings::default(),
             downloads: DownloadSettings::default(),
             shortcuts: ShortcutSettings::default(),
             start_with_system: true,
+            language: None,
+            setup_pending: false,
         }
     }
 }

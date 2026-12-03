@@ -1,14 +1,27 @@
-//! The few texts the Rust side shows (tray menu, notifications), in French or English after the
-//! system language. The interface gets its own, fuller translations in step 5.
+//! The few texts the Rust side shows (tray menu, notifications), in French or English: the
+//! language chosen in the settings, or else the system's. The pages have their own translations
+//! and get the language from here.
 
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-static FRENCH: LazyLock<bool> =
-    LazyLock::new(|| sys_locale::get_locale().is_some_and(|l| l.to_lowercase().starts_with("fr")));
+static FRENCH: AtomicBool = AtomicBool::new(false);
+
+/// Sets the language: `fr` or `en`, or `None` to follow the system.
+pub fn set(choice: Option<&str>) {
+    let french = match choice {
+        Some(lang) => lang.starts_with("fr"),
+        None => sys_locale::get_locale().is_some_and(|l| l.to_lowercase().starts_with("fr")),
+    };
+    FRENCH.store(french, Ordering::Relaxed);
+}
+
+fn french() -> bool {
+    FRENCH.load(Ordering::Relaxed)
+}
 
 /// The language of the app's texts, for its pages too, which would otherwise follow WebView2's.
 pub fn lang() -> &'static str {
-    if *FRENCH { "fr" } else { "en" }
+    if french() { "fr" } else { "en" }
 }
 
 pub fn t(key: &str) -> &'static str {
@@ -23,8 +36,8 @@ pub fn t(key: &str) -> &'static str {
         "open" => ("Ouvrir Kabegami", "Open Kabegami"),
         "palette" => ("Palette", "Palette"),
         "shortcut_taken" => (
-            "Le raccourci de la palette est déjà pris par une autre app : changez-le dans settings.json.",
-            "Another app already uses the palette's shortcut: change it in settings.json.",
+            "Le raccourci de la palette est déjà pris par une autre app : changez-le dans les réglages.",
+            "Another app already uses the palette's shortcut: change it in the settings.",
         ),
         "quit" => ("Quitter", "Quit"),
         "banned" => (
@@ -46,12 +59,12 @@ pub fn t(key: &str) -> &'static str {
         ),
         _ => (key_leak(key), key_leak(key)),
     };
-    if *FRENCH { fr } else { en }
+    if french() { fr } else { en }
 }
 
 /// "+5 new wallpapers" in the right language and plural.
 pub fn new_wallpapers(count: u32) -> String {
-    match (*FRENCH, count) {
+    match (french(), count) {
         (true, 1) => "1 nouveau fond d'écran.".into(),
         (true, n) => format!("{n} nouveaux fonds d'écran."),
         (false, 1) => "1 new wallpaper.".into(),

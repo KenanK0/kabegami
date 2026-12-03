@@ -95,7 +95,7 @@ impl Engine {
 
     /// Deletes the file and refuses the id for good. Without its tags, they are fetched
     /// afterwards, so the ban can count towards a tag suggestion.
-    fn ban_now(&mut self, id: &str, why: Option<&str>) {
+    pub(super) fn ban_now(&mut self, id: &str, why: Option<&str>) {
         let tags_known = matches!(self.library.tags_of(id), Ok(Some(_)));
         match self.library.ban(id, why, None) {
             Ok(filename) => {
@@ -180,7 +180,7 @@ impl Engine {
     }
 
     /// Records the screens' pictures as a new round, the latest.
-    fn record(&mut self, picks: &[(String, String)]) {
+    pub(super) fn record(&mut self, picks: &[(String, String)]) {
         if let Err(err) = self.library.record_round(picks) {
             tracing::warn!("Cannot record the history: {err}");
         }
@@ -248,7 +248,11 @@ impl Engine {
 }
 
 /// `picks` with `screen` showing `id`.
-fn with_pick(mut picks: Vec<(String, String)>, screen: &str, id: &str) -> Vec<(String, String)> {
+pub(super) fn with_pick(
+    mut picks: Vec<(String, String)>,
+    screen: &str,
+    id: &str,
+) -> Vec<(String, String)> {
     match picks.iter_mut().find(|(s, _)| s == screen) {
         Some(pick) => pick.1 = id.to_string(),
         None => picks.push((screen.to_string(), id.to_string())),

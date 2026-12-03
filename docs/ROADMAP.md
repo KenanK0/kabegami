@@ -397,12 +397,12 @@ Known limits, left for later steps:
   installer.
 
 Known limits, left for later steps:
-- the shortcut can only be changed in `settings.json` (the settings screen comes at step 5);
+- the shortcut can only be changed in `settings.json` (done at step 5: Settings changes it);
 - a change from the palette takes about 4 s with the transition; keys pressed meanwhile wait.
 
 ---
 
-## Step 5: interface
+## Step 5: interface ✅
 
 - **Start with the `frontend-design` skill**: tokens, type, ASCII wireframes and an anti-cliché
   review, then the code.
@@ -440,6 +440,95 @@ Known limits, left for later steps:
 - switching between FR and EN;
 - contrast tests on extreme wallpapers (all white, all black, saturated).
 
+### Results (2026-12-03)
+
+- **Every screen screenshotted in the browser** with mocked IPC (headless Edge): Now, Collection
+  (a work, Favourites, History, Banned, the empty library), adding a work with its preview,
+  Settings and the first run, in French and English.
+- **Extreme wallpapers**: all white and all yellow in light mode, all black and all red in dark
+  mode. The text keeps AA contrast on every one; 27 tests check it on extreme colours, in both
+  modes.
+- **Checked in the real app** (release build), driven through WebView2's DevTools port, so
+  nothing was clicked on the user's desktop:
+  - pictures come through the `kabegami://` protocol, and the CSP lets them and Wallhaven's
+    thumbnails in;
+  - the collection shows the real library: 34 works, the history, the bans;
+  - **adding "Frieren"**:
+    - the tag search answers in 0.2 s from its cache;
+    - ticking the Frieren tag streams the preview: 18 wallpapers in 2.4 s ("0 new, 14 already
+      here, 4 refused": upscaled, screenshot);
+    - saving is refused, as it should be, because Frieren is already followed; the settings
+      stay untouched;
+  - **adding a work Kabegami has never seen** (Sakamoto Days): 5 wallpapers in 9 s. Wallhaven
+    has only 26 for it, and only 5 at 16:9 and 1920×1080 or more;
+  - **FR ↔ EN** from Settings: the window changes at once, the tray menu is relabelled, and the
+    palette loads again in the new language, then rests again 60 ms later.
+- **Found in the real app, and fixed**: after a language change the palette was gone, so the
+  shortcut did nothing. Destroying a window is deferred, so making it again failed on its label.
+  The palette now loads its page again instead.
+- 161 tests: 129 in Rust (engine and app), 32 for the interface (contrast, translations).
+
+### How it was built
+
+- **Works are part of the Collection**, not a separate screen: "+ Add a work" at the end of the
+  list, and Edit and Remove on a work's own shelf. Removing a work asks whether its wallpapers go
+  too. Favourites are always kept.
+- **Chameleon uses the two colours of step 4** (dominant and most vivid, in OKLab) and not a
+  5-colour palette: two were enough to derive ground, raised, line, ink, soft ink, accent and
+  on-accent (`ui/src/lib/chameleon.ts`). Each text colour's OKLCH lightness is pushed until it
+  reaches 4.5:1. The colours are registered with `@property` and move over 600 ms. Light or dark
+  follows Windows.
+- **Pictures come through a protocol of the app's own**, `kabegami://` (on Windows,
+  `http://kabegami.localhost/thumb/<id>` and `/image/<id>`; `src-tauri/src/protocol.rs`), and
+  not through the `asset` protocol. It answers only with library ids, never a path. Thumbnails
+  are made on first use, on a thread of their own.
+- **A CSP** at last: own pages, `data:`, the protocol, and `th.wallhaven.cc` for previews.
+  Tauri adds nonces to the CSP, and a nonce makes browsers ignore `'unsafe-inline'`, so
+  `style-src` is left as written (`dangerousDisableAssetCspModification`): the screens drawn to
+  scale need inline styles.
+- **The window reads the library through its own connection**, and every change goes through the
+  engine (`src-tauri/src/window.rs`, `engine/collection.rs`), so the engine's state stays right.
+  The engine also sends its view to the main window (`kabegami:view`), so Now stays live.
+- **Settings apply at once**: the window sends a JSON patch, and the engine merges it, checks it,
+  then applies it:
+  - a shortcut another app holds is refused, and the old one kept;
+  - the start with Windows is switched;
+  - the language changes live in the window, the tray and the palette.
+
+  A refusal comes back as a list of problems with codes, shown under the field, in the user's
+  language.
+- **Tag search** (`kabegami-core/src/tag_search.rs`):
+  - it reads Wallhaven's tag search page, and falls back to the API when the page has nothing;
+  - results are ranked: the exact name first, then names with every word typed, then by
+    wallpaper count;
+  - searches are cached for 7 days in the library.
+- **Preview** (`kabegami-core/src/preview.rs`): the next download's own candidates and verdicts,
+  streamed over a Tauri channel one by one, and stopped when a newer one starts. It uses what the
+  library already knows (its wallpapers, its refusals), so a known work answers in about 2 s.
+  Otherwise each wallpaper's tags cost one API call, 1.4 s apart.
+- **Library schema v4**: refusals remember their work, and the `tag_searches` cache. Bans can be
+  listed and lifted.
+- **Starter packs** are JSON files built into the engine (`kabegami-core/packs/`). Theme names
+  are translated; series names are not. Each pack shows 4 sample wallpapers. Every sample was
+  previewed against the strict filter with `examples/preview.rs`, then looked at. Five were
+  turned down: a collage, an almost black picture, a logo with a gun, an advert, a figure.
+- **The browser mocks** (`ui/src/lib/mock.ts`) are a small fake engine:
+  - scenes: `?mock`, `?mock=first`, `?mock=empty`;
+  - colours: `&swatch=white|black|red|yellow|blue|green&scheme=light|dark`;
+  - `&pick=<n>` ticks a tag, so the preview can be screenshotted.
+
+  `scripts/mock_pictures.py` copies a few of the user's own pictures into `ui/dev-public/`,
+  which git ignores and only the dev server serves. The mocks are imported only in dev, so none
+  of it reaches the build.
+
+Known limits, left for later:
+- **The wallpaper folder** is chosen on the first run. Settings shows it and opens it, but does
+  not move it (that means moving the files).
+- **"Check my collection again"** after a change to the blocklist is still only in the engine
+  (`recheck`). The interface has no button for it yet.
+- **The first run's last step** (`setup_finish`) was not run on the real PC, because it would
+  replace the settings. It was tested in the browser, and its packs by `tests/packs.rs`.
+
 ---
 
 ## Step 6: polish
@@ -474,3 +563,20 @@ more sources.
   see the cycle carry on.
 - Don't edit Rust through shell scripts (`sed`, Python heredocs): they turned `\b` into a
   backspace character in a regex. Use the editor tools.
+- **To drive the real app without touching the desktop** (no clicks, no keys), start it with
+  WebView2's DevTools port, on this machine only:
+
+  ```powershell
+  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9333"
+  .\target\release\kabegami.exe
+  ```
+
+  `http://127.0.0.1:9333/json/list` lists the pages. Through each page's WebSocket (Chrome
+  DevTools Protocol), `Runtime.evaluate` runs code in the page: it can call
+  `window.__TAURI_INTERNALS__.invoke(...)` or click elements. Events the page listens to need
+  `{ bubbles: true }`, because Svelte 5 listens at the root. `Page.navigate` opens a screen
+  (`?page=collection&add=Frieren`). `Page.captureScreenshot` takes a picture of the page.
+  Restart the app normally afterwards, so the port closes.
+- To capture a window from PowerShell, make the process DPI-aware first
+  (`SetProcessDPIAware`). Without it, `GetWindowRect` gives scaled sizes and `PrintWindow`
+  crops the window.

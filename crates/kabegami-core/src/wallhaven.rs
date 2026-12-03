@@ -11,6 +11,8 @@ use serde_json::Value;
 use crate::settings::Ratio;
 
 pub const API_URL: &str = "https://wallhaven.cc/api/v1";
+/// The website's tag search page (the API has no search of tags by name).
+pub const TAG_SEARCH_URL: &str = "https://wallhaven.cc/tag/search";
 pub const USER_AGENT: &str = concat!(
     "Kabegami/",
     env!("CARGO_PKG_VERSION"),
@@ -22,12 +24,17 @@ pub const USER_AGENT: &str = concat!(
 pub struct WallhavenError(pub String);
 
 /// One result of a search listing. Listings carry no tags; `/w/{id}` does.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchItem {
     pub id: String,
     /// Full-size image URL.
     pub url: String,
     pub favorites: u32,
+    /// A small preview (300 × 200), for showing what a search would bring.
+    pub thumb: Option<String>,
+    /// 0 when unknown.
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +58,8 @@ pub struct WallpaperInfo {
 pub enum Sorting {
     Toplist,
     Favorites,
+    /// For a free-text query.
+    Relevance,
 }
 
 impl Sorting {
@@ -58,6 +67,7 @@ impl Sorting {
         match self {
             Sorting::Toplist => "toplist",
             Sorting::Favorites => "favorites",
+            Sorting::Relevance => "relevance",
         }
     }
 }
@@ -83,6 +93,11 @@ pub trait WallhavenApi {
     fn download(&mut self, url: &str) -> Option<Vec<u8>>;
     /// API calls made so far (searches and wallpaper details, retries included).
     fn api_calls(&self) -> u32;
+    /// The HTML of the website's tag search page for `query`, or `None` when there is none.
+    /// Sources without such a page keep the default.
+    fn tag_search_page(&mut self, _query: &str) -> Result<Option<String>, WallhavenError> {
+        Ok(None)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -309,6 +324,9 @@ impl<T: Transport, C: Clock> WallhavenApi for WallhavenClient<T, C> {
                             id: as_text(&d["id"])?,
                             url: as_text(&d["path"])?,
                             favorites: as_count(d.get("favorites")),
+                            thumb: as_text(&d["thumbs"]["small"]),
+                            width: as_count(d.get("dimension_x")),
+                            height: as_count(d.get("dimension_y")),
                         })
                     })
                     .collect()
@@ -358,6 +376,12 @@ impl<T: Transport, C: Clock> WallhavenApi for WallhavenClient<T, C> {
 
     fn api_calls(&self) -> u32 {
         self.api_calls
+    }
+
+    fn tag_search_page(&mut self, query: &str) -> Result<Option<String>, WallhavenError> {
+        // Throttled like the API: it is the same site.
+        let page = self.get(TAG_SEARCH_URL, &[("q", query.to_string())], true)?;
+        Ok(page.map(|resp| String::from_utf8_lossy(&resp.body).into_owned()))
     }
 }
 

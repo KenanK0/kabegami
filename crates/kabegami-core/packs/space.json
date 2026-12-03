@@ -1,0 +1,15 @@
+{
+  "id": "space",
+  "name": { "fr": "Espace", "en": "Space" },
+  "about": {
+    "fr": "Planètes, nébuleuses et galaxies.",
+    "en": "Planets, nebulae and galaxies."
+  },
+  "samples": ["4vev8n", "573kd1", "ox6zrl", "mlr3x1"],
+  "works": [
+    { "name": { "fr": "Espace", "en": "Space" }, "kind": "theme", "tags": [32] },
+    { "name": { "fr": "Planètes", "en": "Planets" }, "kind": "theme", "tags": [436] },
+    { "name": { "fr": "Nébuleuses", "en": "Nebulae" }, "kind": "theme", "tags": [90] },
+    { "name": { "fr": "Galaxies", "en": "Galaxies" }, "kind": "theme", "tags": [51] }
+  ]
+}

@@ -1,5 +1,4 @@
-//! The tray icon and its menu: Kabegami's only control until the palette (step 4) and the
-//! interface (step 5) arrive.
+//! The tray icon and its menu: the quick controls, the palette and the window.
 
 use std::sync::mpsc::Sender;
 
@@ -16,9 +15,22 @@ pub struct TrayHandles {
     icon: TrayIcon<Wry>,
     favourite: CheckMenuItem<Wry>,
     pause: CheckMenuItem<Wry>,
+    /// The plain items, by text key.
+    items: Vec<(&'static str, MenuItem<Wry>)>,
+    palette: MenuItem<Wry>,
 }
 
 impl TrayHandles {
+    /// Writes the menu again, after the language or the shortcut changed.
+    pub fn relabel(&self, shortcut: &str) {
+        for (key, item) in &self.items {
+            let _ = item.set_text(t(key));
+        }
+        let _ = self.favourite.set_text(t("favourite"));
+        let _ = self.pause.set_text(t("pause"));
+        let _ = self.palette.set_text(palette_label(shortcut));
+    }
+
     pub fn set_tooltip(&self, text: &str) {
         let _ = self.icon.set_tooltip(Some(text));
     }
@@ -47,14 +59,7 @@ pub fn build(
     let pause = CheckMenuItem::with_id(app, "pause", t("pause"), true, false, None::<&str>)?;
     let download = item("download")?;
     let open = item("open")?;
-    // The shortcut is shown next to it, the way Windows writes it.
-    let palette = MenuItem::with_id(
-        app,
-        "palette",
-        format!("{}\t{}", t("palette"), shortcut.replace("Super", "Win")),
-        true,
-        None::<&str>,
-    )?;
+    let palette = MenuItem::with_id(app, "palette", palette_label(shortcut), true, None::<&str>)?;
     let quit = item("quit")?;
     let separator = || PredefinedMenuItem::separator(app);
     let menu = Menu::with_items(
@@ -111,5 +116,20 @@ pub fn build(
         icon,
         favourite,
         pause,
+        items: vec![
+            ("next", next),
+            ("previous", previous),
+            ("ban", ban),
+            ("info", info),
+            ("download", download),
+            ("open", open),
+            ("quit", quit),
+        ],
+        palette,
     })
+}
+
+/// The shortcut is shown next to it, the way Windows writes it.
+fn palette_label(shortcut: &str) -> String {
+    format!("{}\t{}", t("palette"), shortcut.replace("Super", "Win"))
 }

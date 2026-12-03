@@ -214,3 +214,36 @@ fn only_api_calls_are_counted_not_downloads() {
     client.download("https://w/abc.jpg").unwrap();
     assert_eq!(client.api_calls(), 2);
 }
+
+#[test]
+fn search_results_carry_their_preview_and_size() {
+    let mut client = make_client(vec![json(
+        200,
+        serde_json::json!({
+            "data": [{
+                "id": "abc", "path": "https://w/abc.jpg", "favorites": 12,
+                "dimension_x": 3840, "dimension_y": 2160,
+                "thumbs": {"large": "https://th/lg/abc.jpg", "small": "https://th/small/abc.jpg"}
+            }],
+            "meta": {"current_page": 1, "last_page": 1}
+        }),
+    )]);
+    let page = client.search(&discovery_search()).unwrap();
+    let item = &page.items[0];
+    assert_eq!(item.thumb.as_deref(), Some("https://th/small/abc.jpg"));
+    assert_eq!((item.width, item.height), (3840, 2160));
+}
+
+#[test]
+fn the_tag_search_page_is_fetched_from_the_website_and_throttled() {
+    let mut client = make_client(vec![Ok(HttpResponse {
+        status: 200,
+        body: b"<div id=\"taglist\"></div>".to_vec(),
+    })]);
+    let html = client.tag_search_page("frieren").unwrap().unwrap();
+    assert!(html.contains("taglist"));
+    let (url, params) = &client.transport().calls[0];
+    assert_eq!(url, "https://wallhaven.cc/tag/search");
+    assert_eq!(param(params, "q"), Some("frieren"));
+    assert_eq!(client.api_calls(), 1);
+}

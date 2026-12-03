@@ -44,6 +44,31 @@ pub struct PaletteView {
     /// The collection has no wallpaper at all yet.
     pub empty: bool,
     pub shortcut: String,
+    /// Unix time in milliseconds of the next automatic change; `None` while paused or locked.
+    pub next_change_at: Option<u64>,
+    pub interval_minutes: u32,
+    pub fetch: FetchView,
+    /// Goes up whenever the collection changes, so the window knows to read it again.
+    pub revision: u64,
+}
+
+/// Downloads: the one running, the last one of this session, the next one.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchView {
+    pub running: bool,
+    /// The work being searched.
+    pub work: Option<String>,
+    pub works_done: u32,
+    pub works_total: u32,
+    pub downloaded: u32,
+    pub refused: u32,
+    /// The run of this session (running or ended) was stopped by the user.
+    pub stopped: bool,
+    /// RFC 3339.
+    pub last_at: Option<String>,
+    /// RFC 3339; `None` when downloads are manual only.
+    pub next_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -167,6 +192,9 @@ impl Hub {
 
     pub fn publish(&self, view: PaletteView) {
         *self.view.lock().expect("palette view lock") = view.clone();
+        if self.app.get_webview_window(crate::MAIN).is_some() {
+            let _ = self.app.emit_to(crate::MAIN, "kabegami:view", view.clone());
+        }
         if self.open.load(Ordering::Relaxed) {
             let _ = self.app.emit_to(LABEL, "palette:view", view);
         }
@@ -180,10 +208,22 @@ impl Hub {
 /// The engine's inbox, for the palette's commands.
 pub struct EngineInbox(pub Sender<Command>);
 
-/// Where the palette's info command finds the library.
+/// Where the windows' commands find the library. The wallpaper folder can change (first run).
 pub struct LibraryPaths {
     pub db: PathBuf,
-    pub images_dir: PathBuf,
+    pub thumbs: PathBuf,
+    pub images_dir: Mutex<PathBuf>,
+}
+
+impl LibraryPaths {
+    pub fn images_dir(&self) -> PathBuf {
+        self.images_dir.lock().expect("images dir lock").clone()
+    }
+
+    /// A connection of its own, for a command run beside the engine.
+    pub fn open(&self) -> Result<Library, String> {
+        Library::open_unreconciled(&self.db, &self.images_dir()).map_err(|e| e.to_string())
+    }
 }
 
 /// Creates the palette window, hidden.
@@ -212,6 +252,26 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     });
     // The page loads now, then rests until it is first opened (see `palette_ready`).
     Ok(())
+}
+
+/// Loads the palette's page again in the app's language. The page wakes up to load, then rests
+/// again once ready (`palette_ready`).
+pub fn reload_in_language(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(LABEL) else {
+        return;
+    };
+    let mut url = match window.url() {
+        Ok(url) => url,
+        Err(err) => {
+            tracing::warn!("Cannot read the palette's address: {err}");
+            return;
+        }
+    };
+    url.set_query(Some(&format!("lang={}", crate::i18n::lang())));
+    rest(&window, false);
+    if let Err(err) = window.navigate(url) {
+        tracing::warn!("Cannot load the palette again: {err}");
+    }
 }
 
 /// Hides the palette, and lets its page rest.
@@ -376,7 +436,7 @@ pub fn palette_act(action: PaletteAction, inbox: State<'_, EngineInbox>) -> Resu
 /// The info card. The tags come from the library, or from Wallhaven the first time (and are kept).
 #[tauri::command]
 pub async fn palette_info(id: String, paths: State<'_, LibraryPaths>) -> Result<InfoView, String> {
-    let (db, images_dir) = (paths.db.clone(), paths.images_dir.clone());
+    let (db, images_dir) = (paths.db.clone(), paths.images_dir());
     tauri::async_runtime::spawn_blocking(move || info(&db, &images_dir, &id))
         .await
         .map_err(|e| e.to_string())?

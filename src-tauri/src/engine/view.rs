@@ -1,13 +1,19 @@
 //! What the palette shows, rebuilt and published after every change.
 
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
 use base64::prelude::{BASE64_STANDARD, Engine as _};
+use chrono::Utc;
 use kabegami_core::library::FileRecord;
+use kabegami_core::schedule;
+use kabegami_core::settings::DownloadMode;
 use kabegami_core::thumbs::{self, Swatch};
 
 use super::Engine;
 use super::bans::UNDO_WINDOW;
+use crate::first_run::{INSTALLED_AT, LAST_FETCH_AT};
 use crate::palette::{
-    PaletteView, PendingBanView, PictureView, ScreenView, SuggestionView, wallhaven_url,
+    FetchView, PaletteView, PendingBanView, PictureView, ScreenView, SuggestionView, wallhaven_url,
 };
 
 impl Engine {
@@ -78,6 +84,32 @@ impl Engine {
             }),
             empty: self.library.is_empty().unwrap_or(false),
             shortcut: self.settings.shortcuts.palette.clone(),
+            next_change_at: self.next_change_at(),
+            interval_minutes: self.settings.rotation.interval_minutes,
+            fetch: self.fetch_view(),
+            revision: self.revision,
+        }
+    }
+
+    fn next_change_at(&self) -> Option<u64> {
+        if self.settings.rotation.paused || self.locked {
+            return None;
+        }
+        let left = self.next_rotation.saturating_duration_since(Instant::now());
+        let at = SystemTime::now() + left;
+        Some(at.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64)
+    }
+
+    fn fetch_view(&self) -> FetchView {
+        let last = self.meta_time(LAST_FETCH_AT);
+        let next_at = (self.settings.downloads.mode != DownloadMode::Manual).then(|| {
+            let installed = self.meta_time(INSTALLED_AT).unwrap_or_else(Utc::now);
+            schedule::next_fetch(installed, last).to_rfc3339()
+        });
+        FetchView {
+            last_at: last.map(|t| t.to_rfc3339()),
+            next_at,
+            ..self.progress.clone()
         }
     }
 

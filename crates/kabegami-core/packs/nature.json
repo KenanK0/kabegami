@@ -1,0 +1,14 @@
+{
+  "id": "nature",
+  "name": { "fr": "Nature", "en": "Nature" },
+  "about": {
+    "fr": "Paysages, forêts et montagnes, en photo comme en peinture.",
+    "en": "Landscapes, forests and mountains, photographed or painted."
+  },
+  "samples": ["d82w6j", "yqw577", "gwvmdd", "6l7zwl"],
+  "works": [
+    { "name": { "fr": "Paysages", "en": "Landscapes" }, "kind": "theme", "tags": [711] },
+    { "name": { "fr": "Forêts", "en": "Forests" }, "kind": "theme", "tags": [1265] },
+    { "name": { "fr": "Montagnes", "en": "Mountains" }, "kind": "theme", "tags": [328] }
+  ]
+}

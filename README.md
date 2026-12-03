@@ -9,7 +9,7 @@ keyboard, and never shows fanservice.
 
 ## Status
 
-Steps 1 to 4 of 6 are done:
+Steps 1 to 5 of 6 are done:
 - the engine works and behaves like the Python fetcher:
   - Wallhaven client, filters, SQLite library, downloads, collection recheck, rotation, and the
     import of the Python data;
@@ -25,7 +25,17 @@ Steps 1 to 4 of 6 are done:
   and previous, `F` favourite, `B` ban (with a reason, and 10 s to undo with `Ctrl+Z`), `I` the
   wallpaper's details and tags, `Esc` to close. After 3 bans share a tag, it suggests blocking it.
 
-The tray menu has the same actions. The full interface comes at step 5.
+- the window (from the tray) takes the colours of the wallpaper on show:
+  - **Now**: the screens drawn to scale, each with its wallpaper;
+  - **Collection**: each work's wallpapers, Favourites, History and Banned;
+  - **adding a work**: type its name, pick its Wallhaven tags, and see what the next download
+    would bring and what it would refuse, and why;
+  - **Settings**: every change applies at once;
+  - **the first run**: starter packs (anime, video games, nature, space, cities, minimal), then
+    the folder;
+  - in French and English.
+
+The tray menu has the main actions too.
 
 The Python fetcher in [legacy/](legacy/) is replaced: Kabegami imported its data and renamed its
 `state.json`. Don't run it any more.
@@ -39,8 +49,13 @@ You need Rust (rustup, stable MSVC toolchain), Node.js, and WebView2 (built into
 ```powershell
 npm install
 npm run tauri dev               # run the app
-cargo test -p kabegami-core     # engine tests
+cargo test --workspace          # engine and app tests
 npm run check                   # type-check the UI
+npm test                        # UI tests: contrast, translations
+
+# the interface in a browser, on a fake engine (no Tauri), for screenshots
+python scripts/mock_pictures.py # optional: a few of your own pictures for the mocks
+npm run dev                     # then http://localhost:1420/?mock (also ?mock=first, ?mock=empty)
 
 # the everyday app: build it, then run it once; it then starts with Windows, in the tray
 npm run build; cargo build --release -p kabegami --features custom-protocol
@@ -51,6 +66,10 @@ cargo run -p kabegami-desktop --example screens
 
 # one real download run into a scratch folder (never the real wallpaper folder)
 cargo run -p kabegami-core --example fetch -- C:\Temp\kabegami-try "One Piece"
+
+# tag search and previews against the real Wallhaven, nothing downloaded
+cargo run -p kabegami-core --example preview -- find Frieren
+cargo run -p kabegami-core --example preview -- pack nature
 ```
 
 ## Layout
@@ -61,9 +80,11 @@ cargo run -p kabegami-core --example fetch -- C:\Temp\kabegami-try "One Piece"
 | `crates/kabegami-desktop/` | The platform layer: list screens, apply a wallpaper per screen, stop the Windows slideshow, watch unlock, screen and sleep events. |
 | `src-tauri/` | The desktop app: tray, windows, shortcut, scheduler. |
 | `ui/` | The interface (Svelte 5 + TypeScript). |
+| `scripts/` | Development helpers (pictures for the browser mocks). |
 | `legacy/` | The original Python fetcher, replaced by Kabegami since step 3. |
 | `docs/SPEC.md` | What Kabegami does and why. |
 | `docs/ROADMAP.md` | The build steps to v1, what is done, and how each step is checked. |
+| `docs/DESIGN.md` | The interface's design: tokens, type, wireframes, motion. |
 
 ## License
 

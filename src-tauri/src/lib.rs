@@ -10,7 +10,9 @@ mod first_run;
 mod i18n;
 mod palette;
 mod paths;
+mod protocol;
 mod tray;
+mod window;
 
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -45,15 +47,19 @@ fn args() -> Args {
     args
 }
 
+/// The main window's label.
+pub const MAIN: &str = "main";
+
 /// Shows the main window, creating it if it was closed.
 pub fn show_main_window(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
+    if let Some(window) = app.get_webview_window(MAIN) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
         return;
     }
-    let built = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+    let page = format!("index.html?lang={}", i18n::lang());
+    let built = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App(page.into()))
         .title("Kabegami")
         .inner_size(1200.0, 800.0)
         .min_inner_size(720.0, 480.0)
@@ -109,6 +115,7 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let startup = first_run::load_or_create(&paths, args.import_legacy)?;
+    i18n::set(startup.settings.language.as_deref());
     for problem in startup.settings.validate() {
         tracing::warn!("Setting to fix: {problem}");
     }
@@ -135,8 +142,11 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(palette::EngineInbox(tx.clone()));
     app.manage(palette::LibraryPaths {
         db: paths.db.clone(),
-        images_dir: first_run::images_dir(&startup.settings, &paths),
+        thumbs: paths.thumbs.clone(),
+        images_dir: std::sync::Mutex::new(first_run::images_dir(&startup.settings, &paths)),
     });
+    app.manage(paths.clone());
+    app.manage(window::PreviewRun::default());
     let engine = Engine::new(
         app.clone(),
         tray,
@@ -208,6 +218,8 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .register_asynchronous_uri_scheme_protocol(protocol::SCHEME, protocol::handle)
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -224,6 +236,20 @@ pub fn run() {
             palette::palette_ready,
             palette::palette_hide,
             palette::palette_fit,
+            window::app_info,
+            window::collection_summary,
+            window::collection_pictures,
+            window::collection_history,
+            window::collection_bans,
+            window::collection_act,
+            window::tag_search,
+            window::work_preview,
+            window::work_preview_stop,
+            window::settings_get,
+            window::settings_update,
+            window::pick_folder,
+            window::setup_packs,
+            window::setup_finish,
         ])
         .setup(|app| setup(app.handle()))
         .build(tauri::generate_context!())
