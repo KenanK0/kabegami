@@ -4,12 +4,18 @@
 //! Content is always requested with `purity=100` (SFW only): Kabegami never shows NSFW content,
 //! even on request.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
 
 use crate::settings::Ratio;
 
 pub const API_URL: &str = "https://wallhaven.cc/api/v1";
-pub const USER_AGENT: &str = concat!("Kabegami/", env!("CARGO_PKG_VERSION"), " (desktop wallpaper app)");
+pub const USER_AGENT: &str = concat!(
+    "Kabegami/",
+    env!("CARGO_PKG_VERSION"),
+    " (desktop wallpaper app)"
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
@@ -95,7 +101,11 @@ pub enum TransportError {
 
 /// A plain HTTP GET. Tests replace it with scripted responses.
 pub trait Transport {
-    fn get(&mut self, url: &str, params: &[(&'static str, String)]) -> Result<HttpResponse, TransportError>;
+    fn get(
+        &mut self,
+        url: &str,
+        params: &[(&'static str, String)],
+    ) -> Result<HttpResponse, TransportError>;
 }
 
 /// Time, injectable so that tests never wait.
@@ -139,7 +149,13 @@ pub struct WallhavenClient<T: Transport, C: Clock> {
 
 impl<T: Transport, C: Clock> WallhavenClient<T, C> {
     pub fn with_parts(transport: T, clock: C, options: ClientOptions) -> Self {
-        Self { transport, clock, options, last_call: None, api_calls: 0 }
+        Self {
+            transport,
+            clock,
+            options,
+            last_call: None,
+            api_calls: 0,
+        }
     }
 
     pub fn transport(&self) -> &T {
@@ -149,6 +165,100 @@ impl<T: Transport, C: Clock> WallhavenClient<T, C> {
     pub fn clock(&self) -> &C {
         &self.clock
     }
+
+    /// Waits so that two API calls are at least `min_interval` apart.
+    fn throttle(&mut self) {
+        if let Some(last) = self.last_call {
+            let wait = self.options.min_interval - (self.clock.now() - last);
+            if wait > 0.0 {
+                self.clock.sleep(wait);
+            }
+        }
+        self.last_call = Some(self.clock.now());
+    }
+
+    /// GET with retries. `Ok(None)` on 404.
+    ///
+    /// - A 429 pauses `rate_limit_pause`, then retries.
+    /// - A 5xx or a network error backs off 5, 15, then 45 s.
+    /// - Any other 4xx fails at once.
+    fn get(
+        &mut self,
+        url: &str,
+        params: &[(&'static str, String)],
+        api: bool,
+    ) -> Result<Option<HttpResponse>, WallhavenError> {
+        let max_retries = self.options.max_retries;
+        let mut last_problem = String::new();
+        for attempt in 0..=max_retries {
+            if api {
+                self.throttle();
+                self.api_calls += 1;
+            }
+            match self.transport.get(url, params) {
+                Err(err) => last_problem = err.to_string(),
+                Ok(resp) => match resp.status {
+                    200 => return Ok(Some(resp)),
+                    404 => return Ok(None),
+                    429 => {
+                        last_problem = "HTTP 429".into();
+                        if attempt < max_retries {
+                            tracing::warn!(
+                                "Wallhaven rate limit hit, pausing {:.0}s",
+                                self.options.rate_limit_pause
+                            );
+                            self.clock.sleep(self.options.rate_limit_pause);
+                        }
+                        continue;
+                    }
+                    status if status < 500 => {
+                        return Err(WallhavenError(format!("{url} -> HTTP {status}")));
+                    }
+                    status => last_problem = format!("HTTP {status}"),
+                },
+            }
+            if attempt < max_retries {
+                let delay = 5.0 * 3f64.powi(attempt as i32);
+                tracing::warn!("{url} failed ({last_problem}), retrying in {delay}s");
+                self.clock.sleep(delay);
+            }
+        }
+        Err(WallhavenError(format!(
+            "{url} -> {last_problem} (after {} attempts)",
+            max_retries + 1
+        )))
+    }
+
+    fn get_json(
+        &mut self,
+        url: &str,
+        params: &[(&'static str, String)],
+    ) -> Result<Option<Value>, WallhavenError> {
+        match self.get(url, params, true)? {
+            None => Ok(None),
+            Some(resp) => serde_json::from_slice(&resp.body)
+                .map(Some)
+                .map_err(|e| WallhavenError(format!("{url} -> invalid JSON ({e})"))),
+        }
+    }
+}
+
+/// Wallhaven sends ids as strings but counts as numbers; accept either.
+fn as_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn as_count(value: Option<&Value>) -> u32 {
+    value
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+        })
+        .map_or(0, |n| n.min(u64::from(u32::MAX)) as u32)
 }
 
 impl WallhavenClient<HttpTransport, SystemClock> {
@@ -158,16 +268,92 @@ impl WallhavenClient<HttpTransport, SystemClock> {
 }
 
 impl<T: Transport, C: Clock> WallhavenApi for WallhavenClient<T, C> {
-    fn search(&mut self, _search: &Search<'_>) -> Result<SearchPage, WallhavenError> {
-        todo!("step 2: port WallhavenClient.search")
+    fn search(&mut self, search: &Search<'_>) -> Result<SearchPage, WallhavenError> {
+        let mut params: Vec<(&'static str, String)> = vec![
+            ("categories", search.categories.to_string()),
+            ("purity", "100".into()), // SFW only, always
+            ("sorting", search.sorting.as_str().into()),
+            ("order", "desc".into()),
+            ("atleast", self.options.atleast.clone()),
+            (
+                "ratios",
+                self.options
+                    .ratios
+                    .iter()
+                    .map(Ratio::as_param)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            ),
+            ("page", search.page.to_string()),
+        ];
+        if let Some(query) = search.query.filter(|q| !q.is_empty()) {
+            params.push(("q", query.to_string()));
+        }
+        if let (Sorting::Toplist, Some(range)) = (search.sorting, search.top_range) {
+            params.push(("topRange", range.to_string()));
+        }
+
+        let Some(payload) = self.get_json(&format!("{API_URL}/search"), &params)? else {
+            return Ok(SearchPage {
+                items: Vec::new(),
+                current_page: search.page,
+                last_page: search.page,
+            });
+        };
+        let items = payload["data"]
+            .as_array()
+            .map(|data| {
+                data.iter()
+                    .filter_map(|d| {
+                        Some(SearchItem {
+                            id: as_text(&d["id"])?,
+                            url: as_text(&d["path"])?,
+                            favorites: as_count(d.get("favorites")),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let page_or = |key: &str| match as_count(payload["meta"].get(key)) {
+            0 => search.page,
+            n => n,
+        };
+        Ok(SearchPage {
+            items,
+            current_page: page_or("current_page"),
+            last_page: page_or("last_page"),
+        })
     }
 
-    fn wallpaper(&mut self, _id: &str) -> Result<Option<WallpaperInfo>, WallhavenError> {
-        todo!("step 2: port WallhavenClient.wallpaper")
+    fn wallpaper(&mut self, id: &str) -> Result<Option<WallpaperInfo>, WallhavenError> {
+        let Some(payload) = self.get_json(&format!("{API_URL}/w/{id}"), &[])? else {
+            return Ok(None);
+        };
+        let data = &payload["data"];
+        let tags = data["tags"].as_array().cloned().unwrap_or_default();
+        Ok(Some(WallpaperInfo {
+            id: as_text(&data["id"]).unwrap_or_else(|| id.to_string()),
+            url: as_text(&data["path"]).unwrap_or_default(),
+            favorites: as_count(data.get("favorites")),
+            tag_names: tags
+                .iter()
+                .map(|t| t["name"].as_str().unwrap_or_default().trim().to_lowercase())
+                .collect(),
+            tag_ids: tags
+                .iter()
+                .filter_map(|t| t["id"].as_u64().and_then(|n| u32::try_from(n).ok()))
+                .collect(),
+        }))
     }
 
-    fn download(&mut self, _url: &str) -> Option<Vec<u8>> {
-        todo!("step 2: port WallhavenClient.download")
+    fn download(&mut self, url: &str) -> Option<Vec<u8>> {
+        match self.get(url, &[], false) {
+            Ok(resp) => resp.map(|r| r.body),
+            Err(err) => {
+                tracing::warn!("Download failed: {err}");
+                None
+            }
+        }
     }
 
     fn api_calls(&self) -> u32 {
@@ -177,12 +363,22 @@ impl<T: Transport, C: Clock> WallhavenApi for WallhavenClient<T, C> {
 
 /// The real network, over HTTPS.
 pub struct HttpTransport {
-    _private: (),
+    agent: ureq::Agent,
 }
 
 impl HttpTransport {
+    /// Largest body accepted: big 4K PNGs exceed ureq's default of 10 MB.
+    const MAX_BODY: u64 = 100 * 1024 * 1024;
+
     pub fn new() -> Self {
-        Self { _private: () }
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(30)))
+            .user_agent(USER_AGENT)
+            .http_status_as_error(false)
+            .build();
+        Self {
+            agent: ureq::Agent::new_with_config(config),
+        }
     }
 }
 
@@ -193,8 +389,31 @@ impl Default for HttpTransport {
 }
 
 impl Transport for HttpTransport {
-    fn get(&mut self, _url: &str, _params: &[(&'static str, String)]) -> Result<HttpResponse, TransportError> {
-        todo!("step 2: GET with ureq, 30 s timeout, USER_AGENT")
+    fn get(
+        &mut self,
+        url: &str,
+        params: &[(&'static str, String)],
+    ) -> Result<HttpResponse, TransportError> {
+        let mut request = self.agent.get(url);
+        for (key, value) in params {
+            request = request.query(*key, value);
+        }
+        let mut response = request.call().map_err(transport_error)?;
+        let status = response.status().as_u16();
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(Self::MAX_BODY)
+            .read_to_vec()
+            .map_err(transport_error)?;
+        Ok(HttpResponse { status, body })
+    }
+}
+
+fn transport_error(err: ureq::Error) -> TransportError {
+    match err {
+        ureq::Error::Timeout(_) => TransportError::Timeout(err.to_string()),
+        _ => TransportError::Connection(err.to_string()),
     }
 }
 
@@ -205,7 +424,9 @@ pub struct SystemClock {
 
 impl SystemClock {
     pub fn new() -> Self {
-        Self { start: Instant::now() }
+        Self {
+            start: Instant::now(),
+        }
     }
 }
 
@@ -221,6 +442,6 @@ impl Clock for SystemClock {
     }
 
     fn sleep(&mut self, seconds: f64) {
-        std::thread::sleep(std::time::Duration::from_secs_f64(seconds.max(0.0)));
+        std::thread::sleep(Duration::from_secs_f64(seconds.max(0.0)));
     }
 }

@@ -6,7 +6,9 @@
 
 pub mod fetch;
 pub mod filters;
+pub mod legacy_import;
 pub mod library;
 pub mod recheck;
+pub mod rotation;
 pub mod settings;
 pub mod wallhaven;

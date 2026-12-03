@@ -9,23 +9,36 @@ use std::sync::{Mutex, OnceLock};
 use kabegami_core::fetch::{CancelFlag, FetchError, Fetcher, WorkReport};
 use kabegami_core::library::{DB_FILENAME, Library};
 use kabegami_core::settings::{Defaults, EngineConfig, Kind, Work};
-use kabegami_core::wallhaven::{Search, SearchItem, SearchPage, Sorting, WallhavenApi, WallhavenError, WallpaperInfo};
+use kabegami_core::wallhaven::{
+    Search, SearchItem, SearchPage, Sorting, WallhavenApi, WallhavenError, WallpaperInfo,
+};
 
 /// A solid-colour PNG whose colour depends only on `seed`, so two calls with the same seed give
 /// identical bytes (and the same md5). Cached: encoding 4K images in every test is slow.
 pub fn png(seed: &str, width: u32, height: u32) -> Vec<u8> {
-    static CACHE: OnceLock<Mutex<HashMap<(String, u32, u32), Vec<u8>>>> = OnceLock::new();
+    type Cache = Mutex<HashMap<(String, u32, u32), Vec<u8>>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    if let Some(bytes) = cache.lock().unwrap().get(&(seed.to_string(), width, height)) {
+    if let Some(bytes) = cache
+        .lock()
+        .unwrap()
+        .get(&(seed.to_string(), width, height))
+    {
         return bytes.clone();
     }
     // FNV-1a: stable across runs, unlike Python's hash().
-    let h = seed.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let h = seed.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
     let colour = image::Rgb([h as u8, (h >> 8) as u8, (h >> 16) as u8]);
     let img = image::RgbImage::from_pixel(width, height, colour);
     let mut bytes = Vec::new();
-    img.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
-    cache.lock().unwrap().insert((seed.to_string(), width, height), bytes.clone());
+    img.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .unwrap();
+    cache
+        .lock()
+        .unwrap()
+        .insert((seed.to_string(), width, height), bytes.clone());
     bytes
 }
 
@@ -50,7 +63,15 @@ pub struct Wall<'a> {
 
 impl Default for Wall<'_> {
     fn default() -> Self {
-        Self { query: None, tags: &["anime"], tag_ids: &[], favorites: 50, toplist: false, size: (1920, 1080), image_seed: None }
+        Self {
+            query: None,
+            tags: &["anime"],
+            tag_ids: &[],
+            favorites: 50,
+            toplist: false,
+            size: (1920, 1080),
+            image_seed: None,
+        }
     }
 }
 
@@ -64,6 +85,8 @@ pub struct FakeSource {
     pub images: HashMap<String, Vec<u8>>,
     /// `(query, sorting, page)` of every search.
     pub search_calls: Vec<(Option<String>, Sorting, u32)>,
+    /// `(query, categories)` of every search.
+    pub category_calls: Vec<(Option<String>, String)>,
     pub wallpaper_calls: Vec<String>,
     pub download_calls: Vec<String>,
     pub failing_queries: Vec<String>,
@@ -74,11 +97,18 @@ pub struct FakeSource {
 
 impl FakeSource {
     pub fn new() -> Self {
-        Self { page_size: 3, ..Default::default() }
+        Self {
+            page_size: 3,
+            ..Default::default()
+        }
     }
 
     pub fn add(&mut self, id: &str, wall: Wall<'_>) -> SearchItem {
-        let item = SearchItem { id: id.into(), url: format!("https://w.example/full/{id}.png"), favorites: wall.favorites };
+        let item = SearchItem {
+            id: id.into(),
+            url: format!("https://w.example/full/{id}.png"),
+            favorites: wall.favorites,
+        };
         let key = wall.query.map(String::from);
         let list = self.favorites.entry(key.clone()).or_default();
         list.push(item.clone());
@@ -97,23 +127,36 @@ impl FakeSource {
                     tag_ids: wall.tag_ids.to_vec(),
                 },
             );
-            self.images.insert(item.url.clone(), png(wall.image_seed.unwrap_or(id), wall.size.0, wall.size.1));
+            self.images.insert(
+                item.url.clone(),
+                png(wall.image_seed.unwrap_or(id), wall.size.0, wall.size.1),
+            );
         }
         item
     }
 
     /// The pages of favourites searches, in the order they were requested.
     pub fn favourite_pages(&self) -> Vec<u32> {
-        self.search_calls.iter().filter(|(_, sorting, _)| *sorting == Sorting::Favorites).map(|(_, _, page)| *page).collect()
+        self.search_calls
+            .iter()
+            .filter(|(_, sorting, _)| *sorting == Sorting::Favorites)
+            .map(|(_, _, page)| *page)
+            .collect()
     }
 }
 
 impl WallhavenApi for FakeSource {
     fn search(&mut self, search: &Search<'_>) -> Result<SearchPage, WallhavenError> {
         let query = search.query.map(String::from);
-        self.search_calls.push((query.clone(), search.sorting, search.page));
+        self.search_calls
+            .push((query.clone(), search.sorting, search.page));
+        self.category_calls
+            .push((query.clone(), search.categories.to_string()));
         self.calls += 1;
-        if query.as_ref().is_some_and(|q| self.failing_queries.contains(q)) {
+        if query
+            .as_ref()
+            .is_some_and(|q| self.failing_queries.contains(q))
+        {
             return Err(WallhavenError("boom".into()));
         }
         let all = match search.sorting {
@@ -124,7 +167,11 @@ impl WallhavenApi for FakeSource {
         let last_page = items.len().div_ceil(self.page_size).max(1) as u32;
         let start = (search.page as usize - 1) * self.page_size;
         let chunk = items.into_iter().skip(start).take(self.page_size).collect();
-        Ok(SearchPage { items: chunk, current_page: search.page, last_page })
+        Ok(SearchPage {
+            items: chunk,
+            current_page: search.page,
+            last_page,
+        })
     }
 
     fn wallpaper(&mut self, id: &str) -> Result<Option<WallpaperInfo>, WallhavenError> {
@@ -135,10 +182,10 @@ impl WallhavenApi for FakeSource {
 
     fn download(&mut self, url: &str) -> Option<Vec<u8>> {
         self.download_calls.push(url.into());
-        if let Some((n, flag)) = &self.cancel_on_download {
-            if self.download_calls.len() >= *n {
-                flag.cancel();
-            }
+        if let Some((n, flag)) = &self.cancel_on_download
+            && self.download_calls.len() >= *n
+        {
+            flag.cancel();
         }
         self.images.get(url).cloned()
     }
@@ -149,7 +196,13 @@ impl WallhavenApi for FakeSource {
 }
 
 pub fn work(name: &str, kind: Kind, tags: &[u32], per_run: u32, cap: u32) -> Work {
-    Work { name: name.into(), kind, tags: tags.to_vec(), per_run, cap }
+    Work {
+        name: name.into(),
+        kind,
+        tags: tags.to_vec(),
+        per_run,
+        cap,
+    }
 }
 
 /// An anime work with the Python helper's defaults: per_run 2, cap 3.
@@ -173,7 +226,12 @@ impl Env {
         std::fs::create_dir_all(&images_dir).unwrap();
         let db_path = root.join("appdata").join(DB_FILENAME);
         std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
-        Self { _dir: dir, root, images_dir, db_path }
+        Self {
+            _dir: dir,
+            root,
+            images_dir,
+            db_path,
+        }
     }
 
     pub fn open(&self, work_names: &[&str]) -> Library {
@@ -186,7 +244,10 @@ impl Env {
 }
 
 pub fn list_dir(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
     names.sort();
     names
 }
@@ -194,19 +255,33 @@ pub fn list_dir(dir: &Path) -> Vec<String> {
 /// The Python tests' config: per_run 2, cap 3, min_favorites 5, blocklist bikini + thighs.
 pub fn config(works: Vec<Work>) -> EngineConfig {
     EngineConfig {
-        defaults: Defaults { per_run: 2, cap: 3, min_favorites: 5, ..Defaults::default() },
+        defaults: Defaults {
+            per_run: 2,
+            cap: 3,
+            min_favorites: 5,
+            ..Defaults::default()
+        },
         blocklist: strings(&["bikini", "thighs"]),
         works,
     }
 }
 
 /// Opens the library and runs one fetch, like the Python `run()` helper.
-pub fn run(env: &Env, cfg: &EngineConfig, api: &mut FakeSource) -> (BTreeMap<String, WorkReport>, Library) {
+pub fn run(
+    env: &Env,
+    cfg: &EngineConfig,
+    api: &mut FakeSource,
+) -> (BTreeMap<String, WorkReport>, Library) {
     let (reports, lib) = try_run(env, cfg, api, CancelFlag::new());
     (reports.expect("the run failed"), lib)
 }
 
-pub fn try_run(env: &Env, cfg: &EngineConfig, api: &mut FakeSource, cancel: CancelFlag) -> (Result<BTreeMap<String, WorkReport>, FetchError>, Library) {
+pub fn try_run(
+    env: &Env,
+    cfg: &EngineConfig,
+    api: &mut FakeSource,
+    cancel: CancelFlag,
+) -> (Result<BTreeMap<String, WorkReport>, FetchError>, Library) {
     let names = cfg.work_names();
     let mut lib = Library::open(&env.db_path, &env.images_dir, &names).unwrap();
     let result = Fetcher::new(cfg, api, &mut lib, cancel).run();

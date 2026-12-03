@@ -5,12 +5,71 @@
 //! there by hand) is left alone. Every change is committed at once, so an interrupted run never
 //! leaves the folder and the database out of step.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::Duration;
 
 use md5::{Digest, Md5};
+use regex::Regex;
+use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
 
 pub const DB_FILENAME: &str = "library.db";
+
+/// After this many failed downloads of the same wallpaper (over several runs), give up on it.
+pub const MAX_DOWNLOAD_FAILURES: u32 = 3;
+
+const SCHEMA_VERSION: i32 = 1;
+
+const SCHEMA_V1: &str = "
+CREATE TABLE images (
+    id        TEXT PRIMARY KEY,
+    work      TEXT NOT NULL,
+    filename  TEXT NOT NULL UNIQUE,
+    added_at  TEXT NOT NULL,   -- UTC ISO 8601; the rotation order, oldest first
+    seq       INTEGER NOT NULL, -- insertion order, breaks ties between equal added_at
+    md5       TEXT,
+    width     INTEGER,         -- NULL when the file could not be read
+    height    INTEGER
+);
+CREATE INDEX images_work ON images(work);
+CREATE INDEX images_md5 ON images(md5);
+
+-- Ids already shown to a work during the current cycle (they stay after the file is deleted).
+CREATE TABLE seen (
+    work TEXT NOT NULL,
+    id   TEXT NOT NULL,
+    PRIMARY KEY (work, id)
+) WITHOUT ROWID;
+
+-- The favourites page each search resumes from.
+CREATE TABLE cursors (
+    work TEXT NOT NULL,
+    key  TEXT NOT NULL,
+    page INTEGER NOT NULL,
+    PRIMARY KEY (work, key)
+) WITHOUT ROWID;
+
+-- Wallhaven tag names, stored once instead of in every refusal.
+CREATE TABLE tags (
+    id   INTEGER PRIMARY KEY,
+    name TEXT NOT NULL
+);
+
+-- Refused wallpapers. NULL tag_ids = permanent refusal; with tags it is checked again per work.
+CREATE TABLE rejections (
+    id             TEXT PRIMARY KEY,
+    reason         TEXT NOT NULL,
+    tag_ids        TEXT,  -- JSON array; names are in `tags`
+    unpaired_names TEXT,  -- JSON array of names without an id (Wallhaven always gives one, in practice)
+    at             TEXT NOT NULL
+);
+
+CREATE TABLE download_failures (
+    id    TEXT PRIMARY KEY,
+    count INTEGER NOT NULL
+);
+";
 
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryError {
@@ -31,6 +90,8 @@ pub struct FileRecord {
     /// UTC ISO 8601. Decides the rotation order: oldest first.
     pub added_at: String,
     pub md5: Option<String>,
+    /// In pixels; `None` when the file could not be read.
+    pub size: Option<(u32, u32)>,
 }
 
 /// A wallpaper that was refused, and why.
@@ -44,19 +105,51 @@ pub struct Rejection {
     pub at: String,
 }
 
-/// Replaces the characters Windows refuses in file names.
-pub fn sanitize_for_windows(_name: &str) -> String {
-    todo!("step 2: port sanitize_for_windows, plus reserved names and trailing dots")
+/// Makes a work name safe inside a Windows file name: the characters Windows refuses and
+/// control characters become `_`, square brackets become parentheses (they delimit the name in
+/// `[<work>] <id>.<ext>`), and very long names are cut.
+pub fn sanitize_for_windows(name: &str) -> String {
+    const INVALID: &str = "<>:\"/\\|?*";
+    const MAX_CHARS: usize = 80;
+    let cleaned: String = name
+        .chars()
+        .map(|c| match c {
+            '[' => '(',
+            ']' => ')',
+            c if INVALID.contains(c) || c.is_control() => '_',
+            c => c,
+        })
+        .take(MAX_CHARS)
+        .collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        "Wallpaper".to_string()
+    } else {
+        cleaned.to_string()
+    }
 }
 
 /// `[<work>] <id>.<ext>`, e.g. `[One Piece] 94x38z.png`.
-pub fn work_filename(_work: &str, _id: &str, _ext: &str) -> String {
-    todo!("step 2: port entry_filename")
+pub fn work_filename(work: &str, id: &str, ext: &str) -> String {
+    format!(
+        "[{}] {}.{}",
+        sanitize_for_windows(work),
+        id,
+        ext.trim_start_matches('.').to_lowercase()
+    )
 }
 
-/// Splits a Kabegami file name into `(work, id, ext)`.
-pub fn parse_filename(_filename: &str) -> Option<(String, String, String)> {
-    todo!("step 2: port FILENAME_RE")
+static FILENAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\[([^\]]+)\] ([A-Za-z0-9]+)\.([A-Za-z0-9]+)$").unwrap());
+
+/// Splits a Kabegami file name into `(work, id, ext)`. The work part is the sanitized name.
+pub fn parse_filename(filename: &str) -> Option<(String, String, String)> {
+    let caps = FILENAME.captures(filename)?;
+    Some((
+        caps[1].to_string(),
+        caps[2].to_string(),
+        caps[3].to_string(),
+    ))
 }
 
 /// Current UTC time with milliseconds, e.g. `2026-12-02T14:08:26.172+00:00`.
@@ -64,11 +157,47 @@ pub fn utc_now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false)
 }
 
+/// A file's modification time in UTC, to the second.
+fn mtime_iso(path: &Path) -> Result<String> {
+    let modified = std::fs::metadata(path)?.modified()?;
+    Ok(chrono::DateTime::<chrono::Utc>::from(modified)
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, false))
+}
+
 pub fn md5_hex(data: &[u8]) -> String {
-    Md5::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    Md5::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn md5_file(path: &Path) -> Result<String> {
+    Ok(md5_hex(&std::fs::read(path)?))
+}
+
+/// Reads only the image header, so it stays fast on 4K files.
+pub(crate) fn image_size(path: &Path) -> Option<(u32, u32)> {
+    image::ImageReader::open(path)
+        .ok()?
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()
+}
+
+const FILE_COLUMNS: &str = "id, work, filename, added_at, md5, width, height";
+
+/// What [`Library::open`] changed to match the folder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reconciled {
+    /// Records of files deleted outside Kabegami.
+    pub forgotten: usize,
+    /// Kabegami-named files the database did not know.
+    pub adopted: usize,
 }
 
 pub struct Library {
+    conn: Connection,
     db_path: PathBuf,
     images_dir: PathBuf,
 }
@@ -78,9 +207,46 @@ impl Library {
     /// deleted by hand are dropped (their ids stay "seen"), and files named like Kabegami's own
     /// for one of `work_names` are adopted. A database that cannot be read is moved aside as
     /// `library.db.corrupt-<time>` and rebuilt from the folder.
-    pub fn open(db_path: &Path, images_dir: &Path, _work_names: &[String]) -> Result<Self> {
-        let _ = (db_path.to_path_buf(), images_dir.to_path_buf());
-        todo!("step 2: SQLite schema, load, reconcile")
+    pub fn open(db_path: &Path, images_dir: &Path, work_names: &[String]) -> Result<Self> {
+        let mut library = Self::open_unreconciled(db_path, images_dir)?;
+        library.reconcile(work_names)?;
+        Ok(library)
+    }
+
+    /// [`Library::open`] without looking at the folder, for the legacy import (which must fill
+    /// the database before files are adopted with their modification time).
+    pub(crate) fn open_unreconciled(db_path: &Path, images_dir: &Path) -> Result<Self> {
+        let conn = match connect(db_path) {
+            Ok(conn) => conn,
+            Err(err) if is_corruption(&err) => {
+                let backup = move_aside(db_path)?;
+                tracing::error!(
+                    "The library database was unreadable ({err}); moved it to {} and rebuilding from the folder",
+                    backup.display()
+                );
+                connect(db_path)?
+            }
+            Err(err) => return Err(err),
+        };
+        Ok(Self {
+            conn,
+            db_path: db_path.to_path_buf(),
+            images_dir: images_dir.to_path_buf(),
+        })
+    }
+
+    pub(crate) fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
+    /// Whether nothing at all is recorded yet (a fresh install).
+    pub fn is_empty(&self) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM images) AND NOT EXISTS(SELECT 1 FROM seen)
+                AND NOT EXISTS(SELECT 1 FROM cursors) AND NOT EXISTS(SELECT 1 FROM rejections)",
+            [],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn db_path(&self) -> &Path {
@@ -91,94 +257,541 @@ impl Library {
         &self.images_dir
     }
 
-    pub fn file(&self, _id: &str) -> Result<Option<FileRecord>> {
-        todo!("step 2")
+    // -- queries -------------------------------------------------------------------------------
+
+    pub fn file(&self, id: &str) -> Result<Option<FileRecord>> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!("SELECT {FILE_COLUMNS} FROM images WHERE id = ?1"),
+                [id],
+                file_record,
+            )
+            .optional()?)
+    }
+
+    /// Every managed file, in the order they were added.
+    pub fn files(&self) -> Result<Vec<FileRecord>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT {FILE_COLUMNS} FROM images ORDER BY seq"))?;
+        let rows = stmt.query_map([], file_record)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn file_ids(&self) -> Result<BTreeSet<String>> {
-        todo!("step 2")
-    }
-
-    pub fn set_added_at(&mut self, _id: &str, _added_at: &str) -> Result<()> {
-        todo!("step 2")
+        self.strings("SELECT id FROM images", [])
     }
 
     /// Whether any work already has this wallpaper.
-    pub fn has(&self, _id: &str) -> Result<bool> {
-        todo!("step 2")
+    pub fn has(&self, id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM images WHERE id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?)
     }
 
-    pub fn owner_of_md5(&self, _md5: &str) -> Result<Option<String>> {
-        todo!("step 2")
+    pub fn owner_of_md5(&self, md5: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id FROM images WHERE md5 = ?1 ORDER BY seq LIMIT 1",
+                [md5],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
-    pub fn is_seen(&self, _work: &str, _id: &str) -> Result<bool> {
-        todo!("step 2")
+    pub fn is_seen(&self, work: &str, id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM seen WHERE work = ?1 AND id = ?2)",
+            [work, id],
+            |r| r.get(0),
+        )?)
     }
 
-    pub fn seen(&self, _work: &str) -> Result<BTreeSet<String>> {
-        todo!("step 2")
+    pub fn seen(&self, work: &str) -> Result<BTreeSet<String>> {
+        self.strings("SELECT id FROM seen WHERE work = ?1", [work])
     }
 
     /// The work's wallpaper ids, oldest first.
-    pub fn work_ids(&self, _work: &str) -> Result<Vec<String>> {
-        todo!("step 2")
+    pub fn work_ids(&self, work: &str) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM images WHERE work = ?1 ORDER BY added_at, seq")?;
+        let rows = stmt.query_map([work], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn count(&self, _work: &str) -> Result<usize> {
-        todo!("step 2")
+    pub fn count(&self, work: &str) -> Result<usize> {
+        let n: i64 =
+            self.conn
+                .query_row("SELECT COUNT(*) FROM images WHERE work = ?1", [work], |r| {
+                    r.get(0)
+                })?;
+        Ok(n as usize)
     }
 
-    pub fn rejection(&self, _id: &str) -> Result<Option<Rejection>> {
-        todo!("step 2")
+    pub fn rejection(&self, id: &str) -> Result<Option<Rejection>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT reason, tag_ids, unpaired_names, at FROM rejections WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((reason, ids_json, unpaired_json, at)) = row else {
+            return Ok(None);
+        };
+        let Some(ids_json) = ids_json else {
+            return Ok(Some(Rejection {
+                reason,
+                tag_names: None,
+                tag_ids: None,
+                at,
+            }));
+        };
+        let tag_ids: Vec<u32> = serde_json::from_str(&ids_json).unwrap_or_default();
+        let unpaired: Vec<String> = unpaired_json
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
+        let tag_names = if unpaired.is_empty() {
+            let mut stmt = self
+                .conn
+                .prepare_cached("SELECT name FROM tags WHERE id = ?1")?;
+            let mut names = Vec::with_capacity(tag_ids.len());
+            for tag in &tag_ids {
+                if let Some(name) = stmt
+                    .query_row([tag], |r| r.get::<_, String>(0))
+                    .optional()?
+                {
+                    names.push(name);
+                }
+            }
+            names
+        } else {
+            unpaired
+        };
+        Ok(Some(Rejection {
+            reason,
+            tag_names: Some(tag_names),
+            tag_ids: Some(tag_ids),
+            at,
+        }))
     }
 
     /// The page to resume from for one of the work's searches (1 when none was saved).
-    pub fn get_cursor(&self, _work: &str, _key: &str) -> Result<u32> {
-        todo!("step 2")
+    pub fn get_cursor(&self, work: &str, key: &str) -> Result<u32> {
+        let page: Option<u32> = self
+            .conn
+            .query_row(
+                "SELECT page FROM cursors WHERE work = ?1 AND key = ?2",
+                [work, key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(page.unwrap_or(1))
     }
 
-    pub fn mark_seen(&mut self, _work: &str, _id: &str) -> Result<()> {
-        todo!("step 2")
+    // -- mutations -----------------------------------------------------------------------------
+
+    pub fn set_added_at(&mut self, id: &str, added_at: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE images SET added_at = ?2 WHERE id = ?1",
+            [id, added_at],
+        )?;
+        Ok(())
     }
 
-    pub fn set_cursor(&mut self, _work: &str, _key: &str, _page: u32) -> Result<()> {
-        todo!("step 2")
+    pub fn mark_seen(&mut self, work: &str, id: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO seen (work, id) VALUES (?1, ?2)",
+            [work, id],
+        )?;
+        Ok(())
     }
 
-    /// Records a file already in the folder; also marks the id as seen for the work.
-    pub fn add(&mut self, _work: &str, _id: &str, _filename: &str, _md5: Option<&str>, _added_at: Option<&str>) -> Result<()> {
-        todo!("step 2")
+    pub fn set_cursor(&mut self, work: &str, key: &str, page: u32) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO cursors (work, key, page) VALUES (?1, ?2, ?3)
+             ON CONFLICT (work, key) DO UPDATE SET page = excluded.page",
+            params![work, key, page],
+        )?;
+        Ok(())
     }
 
-    pub fn reject(&mut self, _id: &str, _reason: &str, _tags: Option<(&[String], &[u32])>) -> Result<()> {
-        todo!("step 2")
+    /// Records a file already in the folder; also marks the id as seen for the work. Recording
+    /// an id again updates it but keeps its place in the insertion order.
+    pub fn add(
+        &mut self,
+        work: &str,
+        id: &str,
+        filename: &str,
+        md5: Option<&str>,
+        added_at: Option<&str>,
+    ) -> Result<()> {
+        let added_at = added_at.map_or_else(utc_now_iso, str::to_string);
+        let size = image_size(&self.images_dir.join(filename));
+        let tx = self.conn.transaction()?;
+        insert_image(&tx, work, id, filename, &added_at, md5, size)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO seen (work, id) VALUES (?1, ?2)",
+            [work, id],
+        )?;
+        tx.execute("DELETE FROM download_failures WHERE id = ?1", [id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Remembers a refusal. With tags it is checked again for each work; without, it is final.
+    pub fn reject(
+        &mut self,
+        id: &str,
+        reason: &str,
+        tags: Option<(&[String], &[u32])>,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        insert_rejection(&tx, id, reason, tags, &utc_now_iso())?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Counts a failed download and returns how many times this wallpaper has failed so far.
+    pub fn record_download_failure(&mut self, id: &str) -> Result<u32> {
+        Ok(self.conn.query_row(
+            "INSERT INTO download_failures (id, count) VALUES (?1, 1)
+             ON CONFLICT (id) DO UPDATE SET count = count + 1
+             RETURNING count",
+            [id],
+            |r| r.get(0),
+        )?)
     }
 
     /// Writes the image as `<name>.part`, renames it into place and records it. Returns the file
     /// name, or `None` when a file of that name already exists (it is never overwritten).
-    pub fn store(&mut self, _work: &str, _id: &str, _ext: &str, _data: &[u8], _md5: &str) -> Result<Option<String>> {
-        todo!("step 2")
+    pub fn store(
+        &mut self,
+        work: &str,
+        id: &str,
+        ext: &str,
+        data: &[u8],
+        md5: &str,
+    ) -> Result<Option<String>> {
+        let filename = work_filename(work, id, ext);
+        let target = self.images_dir.join(&filename);
+        if target.exists() {
+            tracing::warn!("Not overwriting the untracked file {filename}");
+            return Ok(None);
+        }
+        let part = self.images_dir.join(format!("{filename}.part"));
+        std::fs::write(&part, data)?;
+        std::fs::rename(&part, &target)?;
+        self.add(work, id, &filename, Some(md5), None)?;
+        Ok(Some(filename))
     }
 
-    /// Deletes the file and forgets it. The id stays seen.
-    pub fn delete(&mut self, _id: &str) -> Result<()> {
-        todo!("step 2")
+    /// Deletes the file and forgets it; the id stays seen. Returns the file name, if it was known.
+    pub fn delete(&mut self, id: &str) -> Result<Option<String>> {
+        let Some(record) = self.file(id)? else {
+            return Ok(None);
+        };
+        match std::fs::remove_file(self.images_dir.join(&record.filename)) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+            _ => {}
+        }
+        self.conn
+            .execute("DELETE FROM images WHERE id = ?1", [id])?;
+        Ok(Some(record.filename))
     }
 
     /// Deletes the work's oldest wallpapers beyond `cap`. Returns their file names, oldest first.
-    pub fn enforce_cap(&mut self, _work: &str, _cap: u32) -> Result<Vec<String>> {
-        todo!("step 2")
+    pub fn enforce_cap(&mut self, work: &str, cap: u32) -> Result<Vec<String>> {
+        let ids = self.work_ids(work)?;
+        let excess = ids.len().saturating_sub(cap as usize);
+        let mut removed = Vec::with_capacity(excess);
+        for id in &ids[..excess] {
+            if let Some(filename) = self.delete(id)? {
+                removed.push(filename);
+            }
+        }
+        Ok(removed)
     }
 
     /// Starts a new cycle for the work: only what is on disk stays seen, and searches restart
     /// from the first page. Returns whether a wallpaper seen before can now come back.
-    pub fn reset_cycle(&mut self, _work: &str) -> Result<bool> {
-        todo!("step 2")
+    ///
+    /// (The Python version also returned true whenever a cursor existed, which caused a useless
+    /// second pass over the whole catalogue.)
+    pub fn reset_cycle(&mut self, work: &str) -> Result<bool> {
+        let on_disk: BTreeSet<String> = self.work_ids(work)?.into_iter().collect();
+        let changed = self.seen(work)? != on_disk;
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM seen WHERE work = ?1", [work])?;
+        for id in &on_disk {
+            tx.execute("INSERT INTO seen (work, id) VALUES (?1, ?2)", [work, id])?;
+        }
+        tx.execute("DELETE FROM cursors WHERE work = ?1", [work])?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
+    /// Forgets the search progress (seen ids, cursors) of every work not in `listed`. Their files
+    /// are not touched: the user decides what happens to them. Refusals stay, as they are global.
+    pub fn prune_works(&mut self, listed: &[String]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute_batch("CREATE TEMP TABLE IF NOT EXISTS listed (work TEXT PRIMARY KEY); DELETE FROM temp.listed;")?;
+        for work in listed {
+            tx.execute(
+                "INSERT OR IGNORE INTO temp.listed (work) VALUES (?1)",
+                [work],
+            )?;
+        }
+        tx.execute_batch(
+            "DELETE FROM seen WHERE work NOT IN (SELECT work FROM temp.listed);
+             DELETE FROM cursors WHERE work NOT IN (SELECT work FROM temp.listed);
+             DELETE FROM temp.listed;",
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The saved favourites page of every search, per work.
+    pub fn cursors(&self) -> Result<Vec<(String, String, u32)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT work, key, page FROM cursors ORDER BY work, key")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Deletes the `.part` files an interrupted download left behind.
     pub fn remove_partial_downloads(&self) -> Result<()> {
-        todo!("step 2")
+        if !self.images_dir.is_dir() {
+            return Ok(());
+        }
+        for entry in std::fs::read_dir(&self.images_dir)? {
+            let path = entry?.path();
+            let is_part = path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("part"));
+            if is_part && path.is_file() {
+                std::fs::remove_file(&path)?;
+            }
+        }
+        Ok(())
     }
+
+    // -- internals -----------------------------------------------------------------------------
+
+    fn strings<P: rusqlite::Params>(&self, sql: &str, params: P) -> Result<BTreeSet<String>> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map(params, |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Forgets files that vanished from the folder, and adopts Kabegami-named files of known works
+    /// that the database does not know (e.g. after rebuilding it).
+    pub(crate) fn reconcile(&mut self, work_names: &[String]) -> Result<Reconciled> {
+        let records = self.files()?;
+        let gone: Vec<&FileRecord> = records
+            .iter()
+            .filter(|r| !self.images_dir.join(&r.filename).is_file())
+            .collect();
+        for record in &gone {
+            self.conn
+                .execute("DELETE FROM images WHERE id = ?1", [&record.id])?;
+        }
+        if !gone.is_empty() {
+            tracing::info!(
+                "{} tracked file(s) were deleted outside Kabegami; forgetting them",
+                gone.len()
+            );
+        }
+
+        let forgotten = gone.len();
+        if !self.images_dir.is_dir() {
+            return Ok(Reconciled {
+                forgotten,
+                adopted: 0,
+            });
+        }
+        let by_prefix: HashMap<String, &String> = work_names
+            .iter()
+            .map(|n| (sanitize_for_windows(n), n))
+            .collect();
+        let tracked: HashSet<&str> = records.iter().map(|r| r.filename.as_str()).collect();
+        let mut names: Vec<String> = std::fs::read_dir(&self.images_dir)?
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort_by_key(|n| (n.to_lowercase(), n.clone()));
+
+        let mut adopted = 0;
+        for name in names {
+            if tracked.contains(name.as_str()) {
+                continue;
+            }
+            let Some((prefix, id, _)) = parse_filename(&name) else {
+                continue;
+            };
+            let Some(work) = by_prefix.get(&prefix) else {
+                continue;
+            };
+            if self.has(&id)? {
+                continue;
+            }
+            let path = self.images_dir.join(&name);
+            self.add(
+                work,
+                &id,
+                &name,
+                Some(&md5_file(&path)?),
+                Some(&mtime_iso(&path)?),
+            )?;
+            adopted += 1;
+        }
+        if adopted > 0 {
+            tracing::info!("Adopted {adopted} untracked file(s) named like Kabegami's own");
+        }
+        Ok(Reconciled { forgotten, adopted })
+    }
+}
+
+fn file_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileRecord> {
+    let size = match (row.get::<_, Option<u32>>(5)?, row.get::<_, Option<u32>>(6)?) {
+        (Some(w), Some(h)) => Some((w, h)),
+        _ => None,
+    };
+    Ok(FileRecord {
+        id: row.get(0)?,
+        work: row.get(1)?,
+        filename: row.get(2)?,
+        added_at: row.get(3)?,
+        md5: row.get(4)?,
+        size,
+    })
+}
+
+/// Inserts or updates an image row. An id recorded again keeps its place in the insertion order.
+pub(crate) fn insert_image(
+    conn: &Connection,
+    work: &str,
+    id: &str,
+    filename: &str,
+    added_at: &str,
+    md5: Option<&str>,
+    size: Option<(u32, u32)>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO images (id, work, filename, added_at, seq, md5, width, height)
+         VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(seq), 0) + 1 FROM images), ?5, ?6, ?7)
+         ON CONFLICT (id) DO UPDATE SET
+            work = excluded.work, filename = excluded.filename, added_at = excluded.added_at,
+            md5 = excluded.md5, width = excluded.width, height = excluded.height",
+        params![
+            id,
+            work,
+            filename,
+            added_at,
+            md5,
+            size.map(|s| s.0),
+            size.map(|s| s.1)
+        ],
+    )?;
+    Ok(())
+}
+
+/// Records a refusal. Tag names go to the shared `tags` table when they pair up with the ids.
+pub(crate) fn insert_rejection(
+    conn: &Connection,
+    id: &str,
+    reason: &str,
+    tags: Option<(&[String], &[u32])>,
+    at: &str,
+) -> rusqlite::Result<()> {
+    let (ids_json, unpaired_json) = match tags {
+        None => (None, None),
+        Some((names, ids)) if names.len() == ids.len() => {
+            let mut stmt =
+                conn.prepare_cached("INSERT OR REPLACE INTO tags (id, name) VALUES (?1, ?2)")?;
+            for (tag, name) in ids.iter().zip(names) {
+                stmt.execute(params![tag, name])?;
+            }
+            (
+                Some(serde_json::to_string(ids).expect("numbers serialize")),
+                None,
+            )
+        }
+        Some((names, ids)) => (
+            Some(serde_json::to_string(ids).expect("numbers serialize")),
+            Some(serde_json::to_string(names).expect("strings serialize")),
+        ),
+    };
+    conn.execute(
+        "INSERT OR REPLACE INTO rejections (id, reason, tag_ids, unpaired_names, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, reason, ids_json, unpaired_json, at],
+    )?;
+    Ok(())
+}
+
+fn connect(db_path: &Path) -> Result<Connection> {
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut conn = Connection::open(db_path)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    // WAL lets the interface read while a download run writes.
+    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
+    migrate(&mut conn)?;
+    Ok(conn)
+}
+
+fn migrate(conn: &mut Connection) -> Result<()> {
+    let version: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version >= SCHEMA_VERSION {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    if version < 1 {
+        tx.execute_batch(SCHEMA_V1)?;
+    }
+    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn is_corruption(err: &LibraryError) -> bool {
+    matches!(err, LibraryError::Db(rusqlite::Error::SqliteFailure(e, _)) if matches!(e.code, ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt))
+}
+
+/// Renames an unreadable database (and its WAL files) to `library.db.corrupt-<local time>`.
+fn move_aside(db_path: &Path) -> Result<PathBuf> {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let name = db_path
+        .file_name()
+        .map_or_else(|| DB_FILENAME.into(), |n| n.to_string_lossy().into_owned());
+    let mut backup = db_path.with_file_name(format!("{name}.corrupt-{stamp}"));
+    let mut n = 2;
+    while backup.exists() {
+        backup = db_path.with_file_name(format!("{name}.corrupt-{stamp}-{n}"));
+        n += 1;
+    }
+    std::fs::rename(db_path, &backup)?;
+    for suffix in ["-wal", "-shm"] {
+        let side = db_path.with_file_name(format!("{name}{suffix}"));
+        if side.exists() {
+            std::fs::remove_file(side)?;
+        }
+    }
+    Ok(backup)
 }

@@ -9,8 +9,8 @@ slideshow, then add the palette and the polished interface.
 | Step | What | Status |
 |---|---|---|
 | 1 | Foundations | ✅ Done |
-| 2 | Rust engine, same behaviour as the Python | ⬜ Next |
-| 3 | Windows integration: Kabegami replaces the slideshow | ⬜ |
+| 2 | Rust engine, same behaviour as the Python | ✅ Done |
+| 3 | Windows integration: Kabegami replaces the slideshow | ⬜ Next |
 | 4 | Control palette (`Win+Alt+W`) | ⬜ |
 | 5 | Interface | ⬜ |
 | 6 | Polish: installer, updater, CI | ⬜ |
@@ -42,10 +42,57 @@ Changes from the original plan, made during this step:
 
 ---
 
-## Step 2: Rust engine, same behaviour as the Python
+## Step 2: Rust engine, same behaviour as the Python ✅
 
-**Goal:** `cargo test -p kabegami-core` is fully green. The Python modules are ported one by one,
-in this order (each one unblocks the tests of the next):
+**Result**:
+- `cargo test -p kabegami-core` is green: 84 tests (the 44 ported ones plus 40 new ones). Clippy
+  and rustfmt are clean.
+- **Compatibility on the real data**: importing the real `config.yaml` and `state.json` (read
+  only, into a temporary database) gives:
+  - the same 680 files, work by work;
+  - the same 680 seen ids and 44 cursors;
+  - the same 83 refusals, with their tag names;
+  - nothing forgotten, nothing adopted.
+
+  Rerun it with
+  `KABEGAMI_LEGACY_CONFIG=legacy/config.yaml cargo test -p kabegami-core --test legacy_import -- --ignored`.
+- **Real runs against Wallhaven**: the Python and the Rust engines ran on the same config, each in
+  its own temporary folder. They ended with the same files (ids, names, md5), the same refusals,
+  the same seen ids and the same cursors.
+  - One Piece + Frieren: 10 files, 0 refusals. Rust took 1.7 min against Python's 2.2.
+  - Discovery, 10 per run: 10 files and 5 refusals (pantyhose, thighs ×2, sideboob, thigh strap).
+
+**Changes from the plan, made during this step**:
+- **Only the tables step 2 needs exist**: `images` (now with each picture's size), `seen`,
+  `cursors`, `tags`, `rejections` and `download_failures`.
+  - `works`, `screens`, `history`, `bans` and `fetch_runs` come with the step that uses them.
+  - The schema is versioned with `PRAGMA user_version`, so each step adds a migration.
+- **`sanitize_for_windows` does not need to handle reserved names or trailing dots.** The name
+  always sits inside brackets (`[CON] abc.png` is a valid file name). It does turn brackets into
+  parentheses, drop control characters and cut names at 80 characters.
+- **Rotation puts the screen's shape first.**
+  - A picture fitting the screen wins, even if it was already shown, over one Windows would crop.
+  - In coordinated mode, the work is chosen by the screen with the most fitting pictures left.
+  - In independent mode, the screens of one round always show different works.
+- **Recheck refusals**:
+  - tag failures are refused with their tags;
+  - broken images and wallpapers gone from Wallhaven are refused for good;
+  - files over the cap, duplicates and files of unlisted works are deleted without being refused,
+    so they can come back.
+
+  The tag cache expires after 7 days.
+- **The legacy import only reads.**
+  - `state.json` sits in `output_dir`, next to `all/`, not inside it.
+  - The import refuses to run on a library that already has data.
+  - It does not import `seen` and cursors of works no longer in `config.yaml`.
+  - Moving `state.json` aside, so the Python script stops, is the app's job (step 3).
+- **The fetcher reports progress** through `FetchEvent`s (work started, downloaded, refused, work
+  finished). The UI will listen to them.
+- `settings.json` (the app settings around `EngineConfig`) moves to step 3, which is the first
+  step to need it.
+
+**The plan as it was written before the step.** The Python modules are ported one by one, in this
+order (each one unblocks the tests of the next):
 
 | Python (`legacy/wallfetch/`) | Rust (`crates/kabegami-core/src/`) | Notes |
 |---|---|---|
@@ -181,15 +228,21 @@ in this order (each one unblocks the tests of the next):
   - battery saver: `GetSystemPowerStatus().SystemStatusFlag`;
   - metered connection: WinRT `GetConnectionCost()`.
 - **Scheduler**:
-  - rotation every N minutes (30 by default) and on unlock;
+  - rotation every N minutes (1 by default) and on unlock;
   - downloads daily for the first 7 days, then every 3 days, based on `last_fetch_at`;
   - a catch-up at startup;
   - downloads are postponed in saving mode.
 - **Screens** are remembered by id, and their ratios are added to the searches.
 - **Tray menu**: Next, Previous, Favourite, Ban, Info, Pause, Download now, Open, Quit. Plus the
   `autostart` (`--hidden`) and `single-instance` plugins.
-- **Legacy import on first launch**, with no download. From then on Kabegami is the only program
-  that manages the folder; stop running `legacy/main.py`.
+- **Legacy import on first launch**, with no download (`legacy_import::import`). From then on
+  Kabegami is the only program that manages the folder. Rename `state.json` to
+  `state.json.imported`, so `legacy/main.py` cannot write to the folder any more.
+- **`settings.json`** in `%APPDATA%\Kabegami`:
+  - the `EngineConfig`, plus the rotation interval, the multi-screen mode and the download mode;
+  - unknown fields are ignored, and missing ones take their default.
+- **The rotation state** (`RotationState`, serializable) is saved after each change, so a pass
+  carries over a restart.
 
 **Checks**, on the real PC:
 - the slideshow is off;
@@ -295,3 +348,8 @@ more sources.
   Dependencies are optimised even in debug builds (see the root `Cargo.toml`), so image and SQLite
   tests stay fast.
 - `cargo test -p kabegami-core --no-fail-fast` runs every test file even when one fails.
+- `cargo run -p kabegami-core --example fetch -- <folder> [--config <config.yaml>] [work...]`
+  runs one real download into `<folder>`, never into the real wallpaper folder. Run it twice to
+  see the cycle carry on.
+- Don't edit Rust through shell scripts (`sed`, Python heredocs): they turned `\b` into a
+  backspace character in a regex. Use the editor tools.

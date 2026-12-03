@@ -3,7 +3,8 @@
 use std::collections::VecDeque;
 
 use kabegami_core::wallhaven::{
-    ClientOptions, Clock, HttpResponse, Search, Sorting, Transport, TransportError, WallhavenApi, WallhavenClient,
+    ClientOptions, Clock, HttpResponse, Search, Sorting, Transport, TransportError, WallhavenApi,
+    WallhavenClient,
 };
 
 #[derive(Default)]
@@ -13,9 +14,15 @@ struct FakeTransport {
 }
 
 impl Transport for FakeTransport {
-    fn get(&mut self, url: &str, params: &[(&'static str, String)]) -> Result<HttpResponse, TransportError> {
+    fn get(
+        &mut self,
+        url: &str,
+        params: &[(&'static str, String)],
+    ) -> Result<HttpResponse, TransportError> {
         self.calls.push((url.into(), params.to_vec()));
-        self.responses.pop_front().expect("no scripted response left")
+        self.responses
+            .pop_front()
+            .expect("no scripted response left")
     }
 }
 
@@ -38,11 +45,17 @@ impl Clock for FakeClock {
 type Client = WallhavenClient<FakeTransport, FakeClock>;
 
 fn status(code: u16) -> Result<HttpResponse, TransportError> {
-    Ok(HttpResponse { status: code, body: b"bytes".to_vec() })
+    Ok(HttpResponse {
+        status: code,
+        body: b"bytes".to_vec(),
+    })
 }
 
 fn json(code: u16, body: serde_json::Value) -> Result<HttpResponse, TransportError> {
-    Ok(HttpResponse { status: code, body: body.to_string().into_bytes() })
+    Ok(HttpResponse {
+        status: code,
+        body: body.to_string().into_bytes(),
+    })
 }
 
 fn search_ok() -> Result<HttpResponse, TransportError> {
@@ -56,23 +69,48 @@ fn search_ok() -> Result<HttpResponse, TransportError> {
 }
 
 fn make_client(responses: Vec<Result<HttpResponse, TransportError>>) -> Client {
-    let transport = FakeTransport { responses: responses.into(), calls: Vec::new() };
-    WallhavenClient::with_parts(transport, FakeClock::default(), ClientOptions { min_interval: 0.0, ..ClientOptions::default() })
+    let transport = FakeTransport {
+        responses: responses.into(),
+        calls: Vec::new(),
+    };
+    WallhavenClient::with_parts(
+        transport,
+        FakeClock::default(),
+        ClientOptions {
+            min_interval: 0.0,
+            ..ClientOptions::default()
+        },
+    )
 }
 
 fn discovery_search() -> Search<'static> {
-    Search { query: None, categories: "010", sorting: Sorting::Favorites, page: 1, top_range: None }
+    Search {
+        query: None,
+        categories: "010",
+        sorting: Sorting::Favorites,
+        page: 1,
+        top_range: None,
+    }
 }
 
 fn param<'a>(params: &'a [(&'static str, String)], name: &str) -> Option<&'a str> {
-    params.iter().find(|(k, _)| *k == name).map(|(_, v)| v.as_str())
+    params
+        .iter()
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v.as_str())
 }
 
 #[test]
 fn search_builds_an_exact_tag_query() {
     let mut client = make_client(vec![search_ok()]);
     let page = client
-        .search(&Search { query: Some("id:1394"), categories: "110", sorting: Sorting::Toplist, page: 1, top_range: Some("1M") })
+        .search(&Search {
+            query: Some("id:1394"),
+            categories: "110",
+            sorting: Sorting::Toplist,
+            page: 1,
+            top_range: Some("1M"),
+        })
         .unwrap();
 
     let params = &client.transport().calls[0].1;
@@ -96,7 +134,11 @@ fn rate_limit_pauses_then_retries() {
 
 #[test]
 fn server_errors_and_timeouts_are_retried_with_backoff() {
-    let mut client = make_client(vec![status(503), Err(TransportError::Timeout("slow".into())), search_ok()]);
+    let mut client = make_client(vec![
+        status(503),
+        Err(TransportError::Timeout("slow".into())),
+        search_ok(),
+    ]);
     assert!(!client.search(&discovery_search()).unwrap().items.is_empty());
     assert_eq!(client.clock().sleeps, vec![5.0, 15.0]);
 }
@@ -128,4 +170,47 @@ fn wallpaper_tags_are_lowercased_with_ids() {
 fn download_failure_returns_none_instead_of_raising() {
     let mut client = make_client(vec![status(403)]);
     assert_eq!(client.download("https://w/abc.jpg"), None);
+}
+
+// -- Behaviour the Python tests never covered -------------------------------------------------
+
+#[test]
+fn a_429_on_the_last_attempt_gives_up_without_pausing_again() {
+    let mut client = make_client(vec![status(429), status(429), status(429), status(429)]);
+    let err = client.search(&discovery_search()).unwrap_err();
+    assert!(err.0.contains("HTTP 429"), "{err}");
+    assert_eq!(client.clock().sleeps, vec![60.0, 60.0, 60.0]);
+}
+
+#[test]
+fn another_client_error_fails_at_once() {
+    let mut client = make_client(vec![status(403)]);
+    let err = client.search(&discovery_search()).unwrap_err();
+    assert!(err.0.contains("HTTP 403"), "{err}");
+    assert_eq!(client.transport().calls.len(), 1);
+    assert!(client.clock().sleeps.is_empty());
+}
+
+#[test]
+fn api_calls_are_spaced_out() {
+    let transport = FakeTransport {
+        responses: vec![search_ok(), search_ok()].into(),
+        calls: Vec::new(),
+    };
+    // The fake clock never moves, so the second call waits the whole interval.
+    let mut client =
+        WallhavenClient::with_parts(transport, FakeClock::default(), ClientOptions::default());
+    client.search(&discovery_search()).unwrap();
+    client.search(&discovery_search()).unwrap();
+    assert_eq!(client.clock().sleeps, vec![1.4]);
+}
+
+#[test]
+fn only_api_calls_are_counted_not_downloads() {
+    let tags = serde_json::json!({"data": {"id": "abc", "path": "https://w/abc.jpg", "favorites": 3, "tags": []}});
+    let mut client = make_client(vec![search_ok(), json(200, tags), status(200)]);
+    client.search(&discovery_search()).unwrap();
+    client.wallpaper("abc").unwrap();
+    client.download("https://w/abc.jpg").unwrap();
+    assert_eq!(client.api_calls(), 2);
 }

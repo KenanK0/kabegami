@@ -17,7 +17,10 @@ fn put(lib: &mut Library, work: &str, id: &str, data: &[u8]) {
 
 /// A collection where most wallpapers break today's rules, plus one picture of the user's own.
 fn build(env: &Env, api: &mut FakeSource) -> EngineConfig {
-    let cfg = config(vec![work("One Piece", Kind::Anime, &[1394], 2, 30), work("Naruto", Kind::Anime, &[78174, 541], 2, 30)]);
+    let cfg = config(vec![
+        work("One Piece", Kind::Anime, &[1394], 2, 30),
+        work("Naruto", Kind::Anime, &[78174, 541], 2, 30),
+    ]);
     // "Old Anime" was in the list when its wallpaper was downloaded, and has been removed since.
     let mut lib = env.open(&["One Piece", "Naruto", "Old Anime"]);
     put(&mut lib, "One Piece", "good01", &full_hd("good01"));
@@ -30,12 +33,60 @@ fn build(env: &Env, api: &mut FakeSource) -> EngineConfig {
     std::fs::write(env.images_dir.join("my own picture.jpg"), b"mine").unwrap();
 
     let x = Some("x");
-    api.add("good01", Wall { query: x, tags: &["one piece", "luffy"], tag_ids: &[1394], ..Wall::default() });
-    api.add("swim01", Wall { query: x, tags: &["one piece", "bikini"], tag_ids: &[1394], ..Wall::default() });
-    api.add("holo01", Wall { query: x, tags: &["hololive", "one-piece swimsuit"], tag_ids: &[777], ..Wall::default() });
-    api.add("tall01", Wall { query: x, tags: &["one piece"], tag_ids: &[1394], ..Wall::default() });
-    api.add("nar01", Wall { query: x, tags: &["naruto shippuden"], tag_ids: &[541], ..Wall::default() });
-    api.add("nar02", Wall { query: x, tags: &["naruto shippuden"], tag_ids: &[541], ..Wall::default() });
+    api.add(
+        "good01",
+        Wall {
+            query: x,
+            tags: &["one piece", "luffy"],
+            tag_ids: &[1394],
+            ..Wall::default()
+        },
+    );
+    api.add(
+        "swim01",
+        Wall {
+            query: x,
+            tags: &["one piece", "bikini"],
+            tag_ids: &[1394],
+            ..Wall::default()
+        },
+    );
+    api.add(
+        "holo01",
+        Wall {
+            query: x,
+            tags: &["hololive", "one-piece swimsuit"],
+            tag_ids: &[777],
+            ..Wall::default()
+        },
+    );
+    api.add(
+        "tall01",
+        Wall {
+            query: x,
+            tags: &["one piece"],
+            tag_ids: &[1394],
+            ..Wall::default()
+        },
+    );
+    api.add(
+        "nar01",
+        Wall {
+            query: x,
+            tags: &["naruto shippuden"],
+            tag_ids: &[541],
+            ..Wall::default()
+        },
+    );
+    api.add(
+        "nar02",
+        Wall {
+            query: x,
+            tags: &["naruto shippuden"],
+            tag_ids: &[541],
+            ..Wall::default()
+        },
+    );
     cfg
 }
 
@@ -58,7 +109,10 @@ fn a_preview_changes_nothing() {
 
     assert_eq!(env.on_disk(), before);
     assert_eq!(result.removals.len(), 5);
-    assert_eq!(result.kept, BTreeMap::from([("Naruto".to_string(), 1), ("One Piece".to_string(), 1)]));
+    assert_eq!(
+        result.kept,
+        BTreeMap::from([("Naruto".to_string(), 1), ("One Piece".to_string(), 1)])
+    );
 }
 
 #[test]
@@ -68,19 +122,39 @@ fn applying_removes_what_breaks_the_rules_and_nothing_else() {
     let cfg = build(&env, &mut api);
 
     let result = preview(&env, &cfg, &mut api);
-    let reasons: BTreeMap<String, String> = result.removals.iter().map(|r| (r.filename.clone(), r.reason.clone())).collect();
+    let reasons: BTreeMap<String, String> = result
+        .removals
+        .iter()
+        .map(|r| (r.filename.clone(), r.reason.clone()))
+        .collect();
     assert_eq!(reasons["[One Piece] swim01.png"], "blocked tag 'bikini'");
     assert_eq!(reasons["[One Piece] holo01.png"], "missing the work's tag");
     assert!(reasons["[One Piece] tall01.png"].starts_with("too small"));
     assert_eq!(reasons["[Naruto] nar02.png"], "duplicate image");
-    assert_eq!(reasons["[Old Anime] old01.png"], "work no longer in your list");
+    assert_eq!(
+        reasons["[Old Anime] old01.png"],
+        "work no longer in your list"
+    );
 
     let mut lib = env.open(&["One Piece", "Naruto", "Old Anime"]);
     apply(&result, &mut lib).unwrap();
 
-    assert_eq!(env.on_disk(), strings(&["[Naruto] nar01.png", "[One Piece] good01.png", "my own picture.jpg"]));
-    assert_eq!(lib.file_ids().unwrap().into_iter().collect::<Vec<_>>(), strings(&["good01", "nar01"]));
-    assert_eq!(lib.rejection("swim01").unwrap().unwrap().reason, "blocked tag 'bikini'");
+    assert_eq!(
+        env.on_disk(),
+        strings(&[
+            "[Naruto] nar01.png",
+            "[One Piece] good01.png",
+            "my own picture.jpg"
+        ])
+    );
+    assert_eq!(
+        lib.file_ids().unwrap().into_iter().collect::<Vec<_>>(),
+        strings(&["good01", "nar01"])
+    );
+    assert_eq!(
+        lib.rejection("swim01").unwrap().unwrap().reason,
+        "blocked tag 'bikini'"
+    );
 }
 
 #[test]
@@ -104,13 +178,29 @@ fn a_smaller_cap_keeps_the_newest() {
     let mut lib = env.open(&["One Piece"]);
     for (i, id) in ["w1", "w2", "w3"].iter().enumerate() {
         put(&mut lib, "One Piece", id, &full_hd(id));
-        lib.set_added_at(id, &format!("2026-01-0{}T00:00:00+00:00", i + 1)).unwrap();
-        api.add(id, Wall { query: Some("x"), tags: &["one piece"], tag_ids: &[1394], ..Wall::default() });
+        lib.set_added_at(id, &format!("2026-01-0{}T00:00:00+00:00", i + 1))
+            .unwrap();
+        api.add(
+            id,
+            Wall {
+                query: Some("x"),
+                tags: &["one piece"],
+                tag_ids: &[1394],
+                ..Wall::default()
+            },
+        );
     }
     drop(lib);
 
     let result = preview(&env, &cfg, &mut api);
 
-    let reasons: Vec<(&str, &str)> = result.removals.iter().map(|r| (r.filename.as_str(), r.reason.as_str())).collect();
-    assert_eq!(reasons, vec![("[One Piece] w1.png", "over the cap of 2 (oldest)")]);
+    let reasons: Vec<(&str, &str)> = result
+        .removals
+        .iter()
+        .map(|r| (r.filename.as_str(), r.reason.as_str()))
+        .collect();
+    assert_eq!(
+        reasons,
+        vec![("[One Piece] w1.png", "over the cap of 2 (oldest)")]
+    );
 }

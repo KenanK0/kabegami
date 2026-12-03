@@ -9,12 +9,15 @@ keyboard, and never shows fanservice.
 
 ## Status
 
-Step 1 of 6 (foundations) is done:
+Steps 1 and 2 of 6 are done:
 - the Rust workspace is in place;
-- the engine has its types and stubs;
-- the Python tests are ported to Rust. They fail on purpose until step 2 implements the engine.
+- the engine works and behaves like the Python fetcher:
+  - Wallhaven client, filters, SQLite library, downloads, collection recheck, rotation, and the
+    import of the Python data;
+  - 84 tests;
+  - real runs give the same files and refusals as the Python.
 
-Next: step 2, the Rust engine.
+Next: step 3, where Kabegami takes over the wallpaper from the Windows slideshow.
 
 Until Kabegami replaces it, the original Python fetcher in [legacy/](legacy/) keeps filling the
 wallpaper folder.
@@ -28,6 +31,9 @@ npm install
 npm run tauri dev               # run the app
 cargo test -p kabegami-core     # engine tests
 npm run check                   # type-check the UI
+
+# one real download run into a scratch folder (never the real wallpaper folder)
+cargo run -p kabegami-core --example fetch -- C:\Temp\kabegami-try "One Piece"
 ```
 
 ## Layout
