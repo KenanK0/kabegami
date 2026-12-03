@@ -1,0 +1,131 @@
+//! Ported from `legacy/tests/test_wallhaven.py`: the real client over a scripted transport.
+
+use std::collections::VecDeque;
+
+use kabegami_core::wallhaven::{
+    ClientOptions, Clock, HttpResponse, Search, Sorting, Transport, TransportError, WallhavenApi, WallhavenClient,
+};
+
+#[derive(Default)]
+struct FakeTransport {
+    responses: VecDeque<Result<HttpResponse, TransportError>>,
+    calls: Vec<(String, Vec<(&'static str, String)>)>,
+}
+
+impl Transport for FakeTransport {
+    fn get(&mut self, url: &str, params: &[(&'static str, String)]) -> Result<HttpResponse, TransportError> {
+        self.calls.push((url.into(), params.to_vec()));
+        self.responses.pop_front().expect("no scripted response left")
+    }
+}
+
+/// Time stands still; sleeps are only recorded.
+#[derive(Default)]
+struct FakeClock {
+    sleeps: Vec<f64>,
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> f64 {
+        0.0
+    }
+
+    fn sleep(&mut self, seconds: f64) {
+        self.sleeps.push(seconds);
+    }
+}
+
+type Client = WallhavenClient<FakeTransport, FakeClock>;
+
+fn status(code: u16) -> Result<HttpResponse, TransportError> {
+    Ok(HttpResponse { status: code, body: b"bytes".to_vec() })
+}
+
+fn json(code: u16, body: serde_json::Value) -> Result<HttpResponse, TransportError> {
+    Ok(HttpResponse { status: code, body: body.to_string().into_bytes() })
+}
+
+fn search_ok() -> Result<HttpResponse, TransportError> {
+    json(
+        200,
+        serde_json::json!({
+            "data": [{"id": "abc", "path": "https://w/abc.jpg", "favorites": 12}],
+            "meta": {"current_page": 1, "last_page": 4}
+        }),
+    )
+}
+
+fn make_client(responses: Vec<Result<HttpResponse, TransportError>>) -> Client {
+    let transport = FakeTransport { responses: responses.into(), calls: Vec::new() };
+    WallhavenClient::with_parts(transport, FakeClock::default(), ClientOptions { min_interval: 0.0, ..ClientOptions::default() })
+}
+
+fn discovery_search() -> Search<'static> {
+    Search { query: None, categories: "010", sorting: Sorting::Favorites, page: 1, top_range: None }
+}
+
+fn param<'a>(params: &'a [(&'static str, String)], name: &str) -> Option<&'a str> {
+    params.iter().find(|(k, _)| *k == name).map(|(_, v)| v.as_str())
+}
+
+#[test]
+fn search_builds_an_exact_tag_query() {
+    let mut client = make_client(vec![search_ok()]);
+    let page = client
+        .search(&Search { query: Some("id:1394"), categories: "110", sorting: Sorting::Toplist, page: 1, top_range: Some("1M") })
+        .unwrap();
+
+    let params = &client.transport().calls[0].1;
+    assert_eq!(param(params, "q"), Some("id:1394"));
+    assert_eq!(param(params, "purity"), Some("100"));
+    assert_eq!(param(params, "topRange"), Some("1M"));
+    assert_eq!(param(params, "atleast"), Some("1920x1080"));
+    assert_eq!(param(params, "ratios"), Some("16x9"));
+    assert_eq!(page.items[0].id, "abc");
+    assert_eq!(page.items[0].favorites, 12);
+    assert_eq!(page.last_page, 4);
+}
+
+#[test]
+fn rate_limit_pauses_then_retries() {
+    let mut client = make_client(vec![status(429), search_ok()]);
+    let page = client.search(&discovery_search()).unwrap();
+    assert!(!page.items.is_empty());
+    assert_eq!(client.clock().sleeps, vec![60.0]);
+}
+
+#[test]
+fn server_errors_and_timeouts_are_retried_with_backoff() {
+    let mut client = make_client(vec![status(503), Err(TransportError::Timeout("slow".into())), search_ok()]);
+    assert!(!client.search(&discovery_search()).unwrap().items.is_empty());
+    assert_eq!(client.clock().sleeps, vec![5.0, 15.0]);
+}
+
+#[test]
+fn gives_up_after_the_last_retry() {
+    let mut client = make_client(vec![status(500), status(500), status(500), status(500)]);
+    assert!(client.search(&discovery_search()).is_err());
+}
+
+#[test]
+fn missing_wallpaper_returns_none() {
+    let mut client = make_client(vec![status(404)]);
+    assert_eq!(client.wallpaper("gone").unwrap(), None);
+}
+
+#[test]
+fn wallpaper_tags_are_lowercased_with_ids() {
+    let payload = serde_json::json!({"data": {"id": "abc", "path": "p", "favorites": 3,
+        "tags": [{"id": 1394, "name": "One Piece"}, {"id": 5, "name": "Ocean "}]}});
+    let mut client = make_client(vec![json(200, payload)]);
+    let info = client.wallpaper("abc").unwrap().unwrap();
+    assert_eq!(info.tag_names, vec!["one piece", "ocean"]);
+    assert_eq!(info.tag_ids, vec![1394, 5]);
+    assert_eq!(info.favorites, 3);
+}
+
+#[test]
+fn download_failure_returns_none_instead_of_raising() {
+    let mut client = make_client(vec![status(403)]);
+    assert_eq!(client.download("https://w/abc.jpg"), None);
+}

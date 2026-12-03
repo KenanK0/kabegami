@@ -1,0 +1,16 @@
+# Python (legacy/)
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.cache/
+
+# Rust
+/target/
+
+# UI
+node_modules/
+/dist/
+
+# Tauri generated schemas
+/src-tauri/gen/schemas

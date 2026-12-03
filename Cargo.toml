@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/kabegami-core", "crates/kabegami-desktop", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+# Image decoding/encoding and SQLite are painfully slow without optimisation,
+# which would make the test suite crawl; our own crates stay debuggable.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+strip = true
