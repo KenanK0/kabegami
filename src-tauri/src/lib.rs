@@ -8,6 +8,7 @@
 mod engine;
 mod first_run;
 mod i18n;
+mod palette;
 mod paths;
 mod tray;
 
@@ -18,6 +19,7 @@ use engine::{Command, Engine};
 use kabegami_desktop::Watcher;
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 
 use crate::paths::Paths;
@@ -126,10 +128,19 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let (tx, rx) = mpsc::channel::<Command>();
-    let tray = tray::build(app, tx.clone())?;
+    let shortcut = startup.settings.shortcuts.palette.clone();
+    let tray = tray::build(app, tx.clone(), &shortcut)?;
+    let hub = palette::Hub::new(app.clone());
+    app.manage(hub.clone());
+    app.manage(palette::EngineInbox(tx.clone()));
+    app.manage(palette::LibraryPaths {
+        db: paths.db.clone(),
+        images_dir: first_run::images_dir(&startup.settings, &paths),
+    });
     let engine = Engine::new(
         app.clone(),
         tray,
+        hub,
         paths.clone(),
         startup.settings,
         tx.clone(),
@@ -150,6 +161,23 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         _log_guard: log_guard,
         _watcher: watcher,
     });
+
+    // The palette is made now, hidden, so the shortcut shows it at once.
+    palette::create(app)?;
+    if let Err(err) = app.global_shortcut().register(shortcut.as_str()) {
+        tracing::warn!("Cannot use the shortcut {shortcut}: {err}");
+        let body = format!(
+            "{} ({})",
+            i18n::t("shortcut_taken"),
+            shortcut.replace("Super", "Win")
+        );
+        let _ = app
+            .notification()
+            .builder()
+            .title("Kabegami")
+            .body(body)
+            .show();
+    }
 
     if let Some((files, works)) = startup.imported {
         let body = format!("{files} {}", i18n::t("imported"));
@@ -180,6 +208,23 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        palette::toggle(app);
+                    }
+                })
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![
+            palette::palette_view,
+            palette::palette_act,
+            palette::palette_info,
+            palette::palette_ready,
+            palette::palette_hide,
+            palette::palette_fit,
+        ])
         .setup(|app| setup(app.handle()))
         .build(tauri::generate_context!())
         .expect("error while starting Kabegami");

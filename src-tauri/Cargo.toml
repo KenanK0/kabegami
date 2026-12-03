@@ -29,3 +29,15 @@ tracing-appender = "0.2.5"
 sys-locale = "0.3.2"
 tracing-subscriber = { version = "0.3.23", features = ["fmt", "env-filter"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+tauri-plugin-global-shortcut = "2"
+base64 = "0.23.1"
+
+[target.'cfg(windows)'.dependencies]
+# The same versions as Tauri's, to reach its WebView2 (the palette rests when hidden).
+webview2-com = "0.39.1"
+windows = "0.62"
+
+[features]
+# `tauri build` turns it on: the pages are then served from the exe, not from the dev server.
+# A plain `cargo build --release` must turn it on too (see the README).
+custom-protocol = ["tauri/custom-protocol"]

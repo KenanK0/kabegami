@@ -6,6 +6,11 @@ use std::sync::LazyLock;
 static FRENCH: LazyLock<bool> =
     LazyLock::new(|| sys_locale::get_locale().is_some_and(|l| l.to_lowercase().starts_with("fr")));
 
+/// The language of the app's texts, for its pages too, which would otherwise follow WebView2's.
+pub fn lang() -> &'static str {
+    if *FRENCH { "fr" } else { "en" }
+}
+
 pub fn t(key: &str) -> &'static str {
     let (fr, en) = match key {
         "next" => ("Suivant", "Next"),
@@ -16,6 +21,11 @@ pub fn t(key: &str) -> &'static str {
         "pause" => ("Pause", "Pause"),
         "download" => ("Télécharger maintenant", "Download now"),
         "open" => ("Ouvrir Kabegami", "Open Kabegami"),
+        "palette" => ("Palette", "Palette"),
+        "shortcut_taken" => (
+            "Le raccourci de la palette est déjà pris par une autre app : changez-le dans settings.json.",
+            "Another app already uses the palette's shortcut: change it in settings.json.",
+        ),
         "quit" => ("Quitter", "Quit"),
         "banned" => (
             "Banni : il ne reviendra plus.",

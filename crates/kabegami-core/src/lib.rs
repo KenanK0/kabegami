@@ -12,4 +12,6 @@ pub mod recheck;
 pub mod rotation;
 pub mod schedule;
 pub mod settings;
+pub mod suggest;
+pub mod thumbs;
 pub mod wallhaven;

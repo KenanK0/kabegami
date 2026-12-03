@@ -38,7 +38,10 @@ fn a_banned_wallpaper_is_deleted_and_never_comes_back() {
     let mut lib = env.open(&["One Piece"]);
     put(&mut lib, "One Piece", "bad");
 
-    assert_eq!(lib.ban("bad").unwrap(), Some("[One Piece] bad.png".into()));
+    assert_eq!(
+        lib.ban("bad", None, None).unwrap(),
+        Some("[One Piece] bad.png".into())
+    );
 
     assert!(env.on_disk().is_empty());
     let refusal = lib.rejection("bad").unwrap().unwrap();

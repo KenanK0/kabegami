@@ -11,8 +11,8 @@ slideshow, then add the palette and the polished interface.
 | 1 | Foundations | ✅ Done |
 | 2 | Rust engine, same behaviour as the Python | ✅ Done |
 | 3 | Windows integration: Kabegami replaces the slideshow | ✅ Done |
-| 4 | Control palette (`Win+Alt+W`) | ⬜ Next |
-| 5 | Interface | ⬜ |
+| 4 | Control palette (`Win+Ctrl+W`) | ✅ Done |
+| 5 | Interface | ⬜ Next |
 | 6 | Polish: installer, updater, CI | ⬜ |
 
 Work happens on the `kabegami` branch, with one commit at the end of each step. Each step ends
@@ -323,12 +323,12 @@ Known limits, left for later steps:
 
 ---
 
-## Step 4: control palette
+## Step 4: control palette ✅
 
 - **A `palette` window**: transparent, undecorated, always on top, kept off the taskbar.
   - It is created hidden at startup so it shows instantly on the screen under the mouse.
-- **The `Super+Alt+W` global shortcut**: if registering it fails, a notification lets the user
-  pick another one. Per-action shortcuts are optional.
+- **The `Win+Ctrl+W` global shortcut** (`Super+Ctrl+W` in `settings.json`): if registering it
+  fails, a notification says so. Per-action shortcuts are optional.
 - **Keys**:
   - `→` / `←`: history;
   - `F`: favourite (outside the cap, ×2);
@@ -345,6 +345,60 @@ Known limits, left for later steps:
 - every key works, and Undo restores a ban;
 - a banned wallpaper never comes back;
 - memory, read in Task Manager with the main window closed, stays under 80 MB.
+
+### Results (2026-12-03, on the real PC, release build)
+
+- **Opens instantly**: fully drawn 150 ms after the shortcut, at the bottom of the screen under
+  the mouse.
+- **Checked by hand**: `→` and `←` through the history, `F`, `I`, `B` with a reason, then
+  `Ctrl+Z` twice: both wallpapers came back.
+- **A banned wallpaper never comes back**: tested (`tests/bans.rs`), even when another work's
+  search would bring it back.
+- **Memory**: 11.6 MB at rest with the palette ready, 15.9 MB after using it. Measured as Task
+  Manager does: the private working set of `kabegami.exe` and its WebView2 processes. Before the
+  palette rested when hidden: 91 MB.
+- 101 tests: 96 for the engine, 5 for the transition.
+
+### How it was built
+
+- **The shortcut is `Win+Ctrl+W`, not `Win+Alt+W`**: the Xbox Game Bar holds `Win+Alt+W` on many
+  PCs (broadcast), and it did on this one. `Win+Ctrl+W` has no Windows use.
+- **The palette's page rests when hidden**: WebView2 is suspended (`TrySuspend`, with
+  `IsVisible` false) and set to `MemoryUsageTargetLevel` low, and Windows trims it to almost
+  nothing. It wakes in well under a frame. The page says when it has loaded (`palette_ready`)
+  before it is first suspended. While hidden it gets no updates: the latest view comes with the
+  opening.
+- **The engine publishes what the palette shows** (`PaletteView`, in `src-tauri/src/palette.rs`)
+  after every change; the palette never waits for the engine, which may be in a transition. A
+  change under way shows as a thread along the card's top edge.
+- **Several `→` presses during a transition** make one move: the engine adds up the queued
+  steps and shows only the round reached.
+- **A ban from the palette** is pending for 10 s: the picture is left out of the rotation and the
+  history at once, and its screen gets another one (`Mode::Independent` on that screen alone).
+  The Undo bar shows and goes at once, without waiting for the transition. Undo puts the picture
+  back on its screen; otherwise the ban becomes final (file deleted, id refused). A ban from the
+  tray is final at once.
+- **Library schema v3**: `image_tags` (every downloaded wallpaper keeps its tags), `tagged`, and
+  `swatch`. A ban keeps its tags in the refusal; a ban without known tags fetches them afterwards.
+- **Tag suggestion**: `kabegami-core/src/suggest.rs`. A tag shared by 3 bans, not blocked yet,
+  not one of a work's own tags, and not dismissed (meta `dismissed_tag_suggestions`). Blocking it
+  adds its name to the blocklist in `settings.json`.
+- **Thumbnails and colours** (`kabegami-core/src/thumbs.rs`): a 480 px JPEG in
+  `%APPDATA%\Kabegami\thumbs`, and two colours of the picture (dominant, and the most vivid
+  one, in OKLab), kept in the library. The card is dyed with them (`oklch(from …)`), light or
+  dark after the picture.
+- **The card** is a museum label: the work's name in Newsreader italic (bundled, via
+  `@fontsource-variable`), Segoe UI for the rest, the keys along the bottom as buttons. With
+  several screens, a small map shows which one it acts on (`Tab` changes it).
+- **The pages follow the app's language** (`palette.html?lang=…`), not WebView2's.
+- **Release builds**: a plain `cargo build --release` served the pages from the dev server; it
+  needs `--features custom-protocol` (which `tauri build` adds). The `release` profile now uses
+  thin LTO (7 min instead of 18); the slowest, smallest build is the `dist` profile, for the
+  installer.
+
+Known limits, left for later steps:
+- the shortcut can only be changed in `settings.json` (the settings screen comes at step 5);
+- a change from the palette takes about 4 s with the transition; keys pressed meanwhile wait.
 
 ---
 

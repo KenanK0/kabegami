@@ -1,0 +1,76 @@
+// What the engine publishes for the palette (src-tauri/src/palette.rs, camelCase).
+
+export interface Swatch {
+  dominant: string;
+  vivid: string;
+  light: boolean;
+}
+
+export interface Picture {
+  id: string;
+  work: string;
+  width: number | null;
+  height: number | null;
+  favourite: boolean;
+  thumb: string | null;
+  swatch: Swatch | null;
+  addedAt: string;
+  url: string;
+}
+
+export interface ScreenView {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  picture: Picture | null;
+}
+
+export interface PendingBan {
+  id: string;
+  work: string;
+  screen: string;
+  thumb: string | null;
+  endsAt: number;
+  seconds: number;
+}
+
+export interface Suggestion {
+  tagId: number;
+  name: string;
+  bans: number;
+}
+
+export interface PaletteView {
+  screens: ScreenView[];
+  busy: boolean;
+  paused: boolean;
+  pendingBan: PendingBan | null;
+  suggestion: Suggestion | null;
+  empty: boolean;
+  shortcut: string;
+}
+
+export interface Info {
+  id: string;
+  work: string;
+  width: number | null;
+  height: number | null;
+  format: string;
+  addedAt: string;
+  favourite: boolean;
+  tags: string[] | null;
+  url: string;
+}
+
+export type Action =
+  | { action: "next" }
+  | { action: "previous" }
+  | { action: "favourite"; screen: string }
+  | { action: "ban"; screen: string; reason: string }
+  | { action: "undo" }
+  | { action: "open_wallhaven"; id: string }
+  | { action: "block_tag"; tag_id: number; name: string }
+  | { action: "dismiss_suggestion"; tag_id: number }
+  | { action: "download_now" };

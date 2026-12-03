@@ -13,6 +13,13 @@ export default defineConfig({
   build: {
     outDir: "../dist",
     emptyOutDir: true,
+    // One page per window: the main window and the palette.
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL("./ui/index.html", import.meta.url)),
+        palette: fileURLToPath(new URL("./ui/palette.html", import.meta.url)),
+      },
+    },
   },
   // Tauri expects a fixed port and its own error output.
   clearScreen: false,

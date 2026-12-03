@@ -52,7 +52,7 @@ behind `kabegami-desktop`'s `Desktop` trait.
 
 ## Control
 
-One global shortcut, `Win+Alt+W`, opens a palette over the desktop:
+One global shortcut, `Win+Ctrl+W`, opens a palette over the desktop:
 
 | Key | Action |
 |---|---|

@@ -9,21 +9,23 @@ keyboard, and never shows fanservice.
 
 ## Status
 
-Steps 1 to 3 of 6 are done:
+Steps 1 to 4 of 6 are done:
 - the engine works and behaves like the Python fetcher:
   - Wallhaven client, filters, SQLite library, downloads, collection recheck, rotation, and the
     import of the Python data;
-  - 90 tests;
+  - 96 tests;
   - real runs give the same files and refusals as the Python;
 - Kabegami now runs the wallpaper instead of the Windows slideshow:
   - it lives in the tray and starts with Windows;
   - it changes the wallpaper every minute (the default) and on unlock, with a transition of its
     own: the new picture comes up like a photograph being developed, darkest tones first;
   - it downloads on its own: daily for the first week, then every 3 days, and never on battery
-    saver or a metered connection.
+    saver or a metered connection;
+- `Win+Ctrl+W` opens a palette over the desktop, dyed in the wallpaper's colours: `→`/`←` next
+  and previous, `F` favourite, `B` ban (with a reason, and 10 s to undo with `Ctrl+Z`), `I` the
+  wallpaper's details and tags, `Esc` to close. After 3 bans share a tag, it suggests blocking it.
 
-The tray menu is the only control for now: Next, Previous, Favourite, Ban, View on Wallhaven,
-Pause, Download now. The keyboard palette comes at step 4, the interface at step 5.
+The tray menu has the same actions. The full interface comes at step 5.
 
 The Python fetcher in [legacy/](legacy/) is replaced: Kabegami imported its data and renamed its
 `state.json`. Don't run it any more.
@@ -41,7 +43,7 @@ cargo test -p kabegami-core     # engine tests
 npm run check                   # type-check the UI
 
 # the everyday app: build it, then run it once; it then starts with Windows, in the tray
-npm run build; cargo build --release -p kabegami
+npm run build; cargo build --release -p kabegami --features custom-protocol
 .\target\release\kabegami.exe --hidden
 
 # the platform layer alone: screens, slideshow state, battery saver, metered connection

@@ -32,7 +32,11 @@ impl TrayHandles {
     }
 }
 
-pub fn build(app: &AppHandle, commands: Sender<Command>) -> tauri::Result<TrayHandles> {
+pub fn build(
+    app: &AppHandle,
+    commands: Sender<Command>,
+    shortcut: &str,
+) -> tauri::Result<TrayHandles> {
     let item = |id: &str| MenuItem::with_id(app, id, t(id), true, None::<&str>);
     let next = item("next")?;
     let previous = item("previous")?;
@@ -43,6 +47,14 @@ pub fn build(app: &AppHandle, commands: Sender<Command>) -> tauri::Result<TrayHa
     let pause = CheckMenuItem::with_id(app, "pause", t("pause"), true, false, None::<&str>)?;
     let download = item("download")?;
     let open = item("open")?;
+    // The shortcut is shown next to it, the way Windows writes it.
+    let palette = MenuItem::with_id(
+        app,
+        "palette",
+        format!("{}\t{}", t("palette"), shortcut.replace("Super", "Win")),
+        true,
+        None::<&str>,
+    )?;
     let quit = item("quit")?;
     let separator = || PredefinedMenuItem::separator(app);
     let menu = Menu::with_items(
@@ -58,6 +70,7 @@ pub fn build(app: &AppHandle, commands: Sender<Command>) -> tauri::Result<TrayHa
             &pause,
             &download,
             &separator()?,
+            &palette,
             &open,
             &quit,
         ],
@@ -74,10 +87,15 @@ pub fn build(app: &AppHandle, commands: Sender<Command>) -> tauri::Result<TrayHa
         .show_menu_on_left_click(true)
         .on_menu_event(move |app, event| {
             let command = match event.id().as_ref() {
-                "next" => Command::Next,
-                "previous" => Command::Previous,
-                "favourite" => Command::ToggleFavourite,
-                "ban" => Command::Ban,
+                "next" => Command::Navigate(1),
+                "previous" => Command::Navigate(-1),
+                "favourite" => Command::ToggleFavourite { screen: None },
+                "ban" => Command::Ban {
+                    screen: None,
+                    why: None,
+                    undoable: false,
+                },
+                "palette" => return crate::palette::toggle(app),
                 "info" => Command::Info,
                 "pause" => Command::TogglePause,
                 "download" => Command::DownloadNow,

@@ -19,7 +19,7 @@ pub const DB_FILENAME: &str = "library.db";
 /// After this many failed downloads of the same wallpaper (over several runs), give up on it.
 pub const MAX_DOWNLOAD_FAILURES: u32 = 3;
 
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
 
 /// Step 3: favourites, remembered screens, what was shown where, and small app values.
 const SCHEMA_V2: &str = "
@@ -49,8 +49,34 @@ CREATE TABLE history (
 );
 ";
 
-/// The reason recorded when the user bans a wallpaper.
+/// Step 4: each wallpaper's tags (for its info card and to suggest tags to block), and the
+/// colours of its thumbnail.
+const SCHEMA_V3: &str = "
+ALTER TABLE images ADD COLUMN tagged INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE images ADD COLUMN swatch TEXT;
+
+CREATE TABLE image_tags (
+    image_id TEXT NOT NULL,
+    tag_id   INTEGER NOT NULL,
+    PRIMARY KEY (image_id, tag_id)
+) WITHOUT ROWID;
+
+CREATE TRIGGER image_tags_follow_images AFTER DELETE ON images BEGIN
+    DELETE FROM image_tags WHERE image_id = old.id;
+END;
+";
+
+/// The reason recorded when the user bans a wallpaper; with the user's own reason it reads
+/// `banned: <why>`.
 pub const BANNED: &str = "banned";
+
+/// The refusal reason for a ban, with the user's reason if they gave one.
+pub fn ban_reason(why: Option<&str>) -> String {
+    match why.map(str::trim).filter(|w| !w.is_empty()) {
+        Some(why) => format!("{BANNED}: {why}"),
+        None => BANNED.to_string(),
+    }
+}
 
 /// Rounds of history kept.
 const HISTORY_ROUNDS: i64 = 1000;
@@ -139,6 +165,13 @@ pub struct Rejection {
     pub tag_names: Option<Vec<String>>,
     pub tag_ids: Option<Vec<u32>>,
     pub at: String,
+}
+
+impl Rejection {
+    /// The user banned it: it never comes back, whatever the rules say.
+    pub fn is_ban(&self) -> bool {
+        self.reason == BANNED || self.reason.starts_with(&format!("{BANNED}:"))
+    }
 }
 
 /// Makes a work name safe inside a Windows file name: the characters Windows refuses and
@@ -251,7 +284,9 @@ impl Library {
 
     /// [`Library::open`] without looking at the folder, for the legacy import (which must fill
     /// the database before files are adopted with their modification time).
-    pub(crate) fn open_unreconciled(db_path: &Path, images_dir: &Path) -> Result<Self> {
+    /// Opens without matching the database to the folder: for a second connection, while the
+    /// app's main one already did.
+    pub fn open_unreconciled(db_path: &Path, images_dir: &Path) -> Result<Self> {
         let conn = match connect(db_path) {
             Ok(conn) => conn,
             Err(err) if is_corruption(&err) => {
@@ -642,11 +677,112 @@ impl Library {
         )? > 0)
     }
 
-    /// Deletes the wallpaper and refuses it for good. Returns its file name, if it was known.
-    pub fn ban(&mut self, id: &str) -> Result<Option<String>> {
+    /// Deletes the wallpaper and refuses it for good, with the user's reason if any, and its tags
+    /// if they are known (from [`Library::set_tags`] or given here). Returns its file name, if it
+    /// was known.
+    pub fn ban(
+        &mut self,
+        id: &str,
+        why: Option<&str>,
+        tags: Option<(&[String], &[u32])>,
+    ) -> Result<Option<String>> {
+        let known = match tags {
+            Some(_) => None,
+            None => self.tag_pairs(id)?,
+        };
+        let tags = tags.or(known.as_ref().map(|(n, i)| (n.as_slice(), i.as_slice())));
         let filename = self.delete(id)?;
-        self.reject(id, BANNED, None)?;
+        self.reject(id, &ban_reason(why), tags)?;
         Ok(filename)
+    }
+
+    /// Adds the tags to a ban recorded without them (they were fetched afterwards).
+    pub fn add_ban_tags(&mut self, id: &str, names: &[String], ids: &[u32]) -> Result<bool> {
+        match self.rejection(id)? {
+            Some(rejection) if rejection.is_ban() => {
+                self.reject(id, &rejection.reason, Some((names, ids)))?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// For each tag shared by banned wallpapers, how many bans have it: `(tag id, name, count)`,
+    /// most shared first.
+    pub fn ban_tag_counts(&self) -> Result<Vec<(u32, String, u32)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT t.id, t.name, COUNT(*) AS n
+             FROM rejections r JOIN json_each(r.tag_ids) j JOIN tags t ON t.id = j.value
+             WHERE r.reason = ?1 OR r.reason LIKE ?2
+             GROUP BY t.id ORDER BY n DESC, t.name",
+        )?;
+        let rows = stmt.query_map(params![BANNED, format!("{BANNED}:%")], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Remembers a wallpaper's tags (names lowercased, as Wallhaven gives them).
+    pub fn set_tags(&mut self, id: &str, names: &[String], ids: &[u32]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut tag =
+                tx.prepare_cached("INSERT OR IGNORE INTO tags (id, name) VALUES (?1, ?2)")?;
+            let mut link = tx.prepare_cached(
+                "INSERT OR IGNORE INTO image_tags (image_id, tag_id) VALUES (?1, ?2)",
+            )?;
+            for (tag_id, name) in ids.iter().zip(names) {
+                tag.execute(params![tag_id, name])?;
+                link.execute(params![id, tag_id])?;
+            }
+        }
+        tx.execute("UPDATE images SET tagged = 1 WHERE id = ?1", [id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The wallpaper's tag names, or `None` if they were never fetched.
+    pub fn tags_of(&self, id: &str) -> Result<Option<Vec<String>>> {
+        Ok(self.tag_pairs(id)?.map(|(names, _)| names))
+    }
+
+    fn tag_pairs(&self, id: &str) -> Result<Option<(Vec<String>, Vec<u32>)>> {
+        let tagged: Option<bool> = self
+            .conn
+            .query_row("SELECT tagged FROM images WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        if tagged != Some(true) {
+            return Ok(None);
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT t.name, t.id FROM image_tags i JOIN tags t ON t.id = i.tag_id
+             WHERE i.image_id = ?1 ORDER BY t.name",
+        )?;
+        let rows = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?)))?;
+        let pairs: Vec<(String, u32)> = rows.collect::<rusqlite::Result<_>>()?;
+        Ok(Some(pairs.into_iter().unzip()))
+    }
+
+    /// The colours of the wallpaper's thumbnail, as saved by [`Library::set_swatch`].
+    pub fn swatch(&self, id: &str) -> Result<Option<crate::thumbs::Swatch>> {
+        let json: Option<Option<String>> = self
+            .conn
+            .query_row("SELECT swatch FROM images WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        Ok(json.flatten().and_then(|j| serde_json::from_str(&j).ok()))
+    }
+
+    pub fn set_swatch(&mut self, id: &str, swatch: &crate::thumbs::Swatch) -> Result<()> {
+        let json = serde_json::to_string(swatch).expect("a swatch serializes");
+        self.conn.execute(
+            "UPDATE images SET swatch = ?2 WHERE id = ?1",
+            params![id, json],
+        )?;
+        Ok(())
     }
 
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
@@ -903,6 +1039,9 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     }
     if version < 2 {
         tx.execute_batch(SCHEMA_V2)?;
+    }
+    if version < 3 {
+        tx.execute_batch(SCHEMA_V3)?;
     }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
     tx.commit()?;

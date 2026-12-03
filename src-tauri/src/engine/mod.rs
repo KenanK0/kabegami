@@ -1,10 +1,16 @@
 //! The app's heart, on its own thread: it changes the wallpaper on time, on unlock and when
-//! screens change, starts downloads when they are due, and runs the tray's commands.
+//! screens change, starts downloads when they are due, and runs the commands of the tray and the
+//! palette.
 //!
 //! Everything arrives as a [`Command`] on one channel, so the state needs no lock. Downloads run
 //! on another thread with their own database connection, and report back with
-//! [`Command::FetchDone`].
+//! [`Command::FetchDone`]. After every change the engine publishes what the palette shows
+//! ([`view`]).
 
+mod bans;
+mod view;
+
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -15,6 +21,7 @@ use kabegami_core::library::{Library, utc_now_iso};
 use kabegami_core::rotation::{Assignment, Picture, Rotation, RotationState, Screen};
 use kabegami_core::schedule;
 use kabegami_core::settings::{AppSettings, DownloadMode};
+use kabegami_core::suggest::Suggestion;
 use kabegami_core::wallhaven::{ClientOptions, WallhavenApi, WallhavenClient};
 use kabegami_desktop::{Desktop, DesktopError, SystemEvent};
 use tauri::AppHandle;
@@ -23,6 +30,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::first_run::{INSTALLED_AT, LAST_FETCH_AT, images_dir};
 use crate::i18n::{new_wallpapers, t};
+use crate::palette::{Hub, wallhaven_url};
 use crate::paths::Paths;
 use crate::tray::TrayHandles;
 
@@ -38,11 +46,38 @@ const UNLOCK_DELAY: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 pub enum Command {
-    Next,
-    Previous,
-    ToggleFavourite,
-    Ban,
+    /// Forward (positive) or back through the history; past the latest, a new wallpaper.
+    Navigate(i32),
+    /// On the given screen, or the main one.
+    ToggleFavourite {
+        screen: Option<String>,
+    },
+    /// Bans the wallpaper of the given screen (or the main one). With `undoable`, it is only
+    /// final after a few seconds, during which [`Command::UndoBan`] brings it back.
+    Ban {
+        screen: Option<String>,
+        why: Option<String>,
+        undoable: bool,
+    },
+    UndoBan,
+    /// The main screen's wallpaper page on Wallhaven (from the tray).
     Info,
+    OpenWallhaven {
+        id: String,
+    },
+    BlockTag {
+        tag_id: u32,
+        name: String,
+    },
+    DismissSuggestion {
+        tag_id: u32,
+    },
+    /// The tags of a banned wallpaper, fetched after the ban.
+    BanTags {
+        id: String,
+        names: Vec<String>,
+        ids: Vec<u32>,
+    },
     TogglePause,
     DownloadNow,
     System(SystemEvent),
@@ -52,6 +87,7 @@ pub enum Command {
 pub struct Engine {
     app: AppHandle,
     tray: TrayHandles,
+    hub: Hub,
     paths: Paths,
     settings: AppSettings,
     images_dir: PathBuf,
@@ -69,12 +105,21 @@ pub struct Engine {
     fetching: Option<CancelFlag>,
     /// Shows a summary when the run ends (manual runs always do).
     announce_fetch: bool,
+    /// A ban the user can still undo.
+    pending_ban: Option<bans::PendingBan>,
+    /// A tag to suggest blocking, shown in the palette.
+    suggestion: Option<Suggestion>,
+    /// A wallpaper change is under way.
+    busy: bool,
+    /// Thumbnails as `data:` URLs, by wallpaper id.
+    thumb_urls: HashMap<String, String>,
 }
 
 impl Engine {
     pub fn new(
         app: AppHandle,
         tray: TrayHandles,
+        hub: Hub,
         paths: Paths,
         settings: AppSettings,
         tx: Sender<Command>,
@@ -94,6 +139,7 @@ impl Engine {
         Ok(Self {
             app,
             tray,
+            hub,
             paths,
             images_dir,
             desktop: kabegami_desktop::platform(),
@@ -107,22 +153,35 @@ impl Engine {
             next_fetch_check: now, // catch up at startup
             fetching: None,
             announce_fetch: false,
+            pending_ban: None,
+            suggestion: None,
+            busy: false,
+            thumb_urls: HashMap::new(),
             settings,
         })
     }
 
     pub fn run(mut self, rx: Receiver<Command>) {
         self.tray.set_paused(self.settings.rotation.paused);
+        self.update_suggestion();
+        let mut backlog: VecDeque<Command> = VecDeque::new();
         loop {
-            let now = Instant::now();
-            let mut wake = self.next_fetch_check;
-            if !self.settings.rotation.paused && !self.locked {
-                wake = wake.min(self.next_rotation);
-            }
-            if let Some(at) = self.screens_changed {
-                wake = wake.min(at);
-            }
-            match rx.recv_timeout(wake.saturating_duration_since(now)) {
+            let command = match backlog.pop_front() {
+                Some(command) => Ok(command),
+                None => rx.recv_timeout(self.next_wake().saturating_duration_since(Instant::now())),
+            };
+            match command {
+                // Several presses while a change was under way make one move, not a queue of
+                // transitions: the steps add up, and only the last wallpaper is shown.
+                Ok(Command::Navigate(mut steps)) => {
+                    while let Ok(more) = rx.try_recv() {
+                        match more {
+                            Command::Navigate(more_steps) => steps += more_steps,
+                            other => backlog.push_back(other),
+                        }
+                    }
+                    self.navigate(steps);
+                }
                 Ok(command) => self.handle(command),
                 Err(RecvTimeoutError::Timeout) => self.tick(),
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -130,8 +189,25 @@ impl Engine {
         }
     }
 
+    fn next_wake(&self) -> Instant {
+        let mut wake = self.next_fetch_check;
+        if !self.settings.rotation.paused && !self.locked {
+            wake = wake.min(self.next_rotation);
+        }
+        if let Some(at) = self.screens_changed {
+            wake = wake.min(at);
+        }
+        if let Some(ban) = &self.pending_ban {
+            wake = wake.min(ban.until);
+        }
+        wake
+    }
+
     fn tick(&mut self) {
         let now = Instant::now();
+        if self.pending_ban.as_ref().is_some_and(|b| now >= b.until) {
+            self.commit_ban();
+        }
         if self.screens_changed.is_some_and(|at| now >= at) {
             self.screens_changed = None;
             // A screen that was just plugged in needs a wallpaper of its own shape, unless the
@@ -151,23 +227,29 @@ impl Engine {
     fn handle(&mut self, command: Command) {
         tracing::debug!("{command:?}");
         match command {
-            Command::Next => self.next(),
-            Command::Previous => self.previous(),
-            Command::ToggleFavourite => self.toggle_favourite(),
-            Command::Ban => self.ban(),
+            Command::Navigate(steps) => self.navigate(steps),
+            Command::ToggleFavourite { screen } => self.toggle_favourite(screen.as_deref()),
+            Command::Ban {
+                screen,
+                why,
+                undoable,
+            } => self.ban(screen.as_deref(), why, undoable),
+            Command::UndoBan => self.undo_ban(),
             Command::Info => {
                 if let Some(id) = self.current_primary() {
-                    let url = format!("https://wallhaven.cc/w/{id}");
-                    if let Err(err) = self.app.opener().open_url(url, None::<&str>) {
-                        tracing::warn!("Cannot open the browser: {err}");
-                    }
+                    self.open_url(&wallhaven_url(&id));
                 }
             }
+            Command::OpenWallhaven { id } => self.open_url(&wallhaven_url(&id)),
+            Command::BlockTag { tag_id, name } => self.block_tag(tag_id, &name),
+            Command::DismissSuggestion { tag_id } => self.dismiss_suggestion(tag_id),
+            Command::BanTags { id, names, ids } => self.ban_tags(&id, &names, &ids),
             Command::TogglePause => {
                 self.settings.rotation.paused = !self.settings.rotation.paused;
                 self.tray.set_paused(self.settings.rotation.paused);
                 self.save_settings();
                 self.next_rotation = Instant::now() + self.interval();
+                self.publish();
             }
             Command::DownloadNow => self.start_fetch(true),
             Command::System(event) => self.on_system(event),
@@ -175,30 +257,36 @@ impl Engine {
         }
     }
 
-    /// Changes the wallpapers, with the transition if it is on.
-    fn apply(&self, pictures: &[(String, PathBuf)]) -> Result<(), DesktopError> {
-        if self.settings.rotation.transition {
+    fn open_url(&self, url: &str) {
+        if let Err(err) = self.app.opener().open_url(url, None::<&str>) {
+            tracing::warn!("Cannot open the browser: {err}");
+        }
+    }
+
+    /// Changes the wallpapers, with the transition if it is on. The palette shows the change as
+    /// under way meanwhile.
+    fn apply(&mut self, pictures: &[(String, PathBuf)]) -> Result<(), DesktopError> {
+        self.set_busy(true);
+        let result = if self.settings.rotation.transition {
             self.desktop
                 .set_wallpapers_with_transition(pictures, TRANSITION)
         } else {
             self.desktop.set_wallpapers(pictures)
-        }
+        };
+        self.set_busy(false);
+        result
     }
 
     /// Whether every screen plugged in now got a picture in the round on screen.
     fn every_screen_covered(&self) -> bool {
-        let round = match self.position {
-            Some(round) => round,
-            None => match self.library.last_round() {
-                Ok(Some(last)) => last,
-                _ => return false,
-            },
-        };
-        match (self.desktop.monitors(), self.library.round(round)) {
-            (Ok(monitors), Ok(picks)) => monitors
-                .iter()
-                .all(|m| picks.iter().any(|(screen, _)| screen == &m.id)),
-            _ => false,
+        match self.desktop.monitors() {
+            Ok(monitors) => {
+                let picks = self.current_picks();
+                monitors
+                    .iter()
+                    .all(|m| picks.iter().any(|(screen, _)| screen == &m.id))
+            }
+            Err(_) => false,
         }
     }
 
@@ -227,31 +315,63 @@ impl Engine {
 
     // -- rotation ------------------------------------------------------------------------------
 
-    fn next(&mut self) {
-        // After Previous, Next walks forward through the history first.
-        if let (Some(position), Ok(Some(last))) = (self.position, self.library.last_round())
-            && position < last
-            && self.show_round(position + 1)
-        {
-            self.position = (position + 1 < last).then_some(position + 1);
-            return;
-        }
-        self.rotate();
+    /// What each screen shows now, `(screen id, picture id)`.
+    fn current_picks(&self) -> Vec<(String, String)> {
+        let round = match self.position {
+            Some(round) => Some(round),
+            None => self.library.last_round().ok().flatten(),
+        };
+        round
+            .and_then(|r| self.library.round(r).ok())
+            .unwrap_or_default()
     }
 
-    fn previous(&mut self) {
-        let Ok(Some(last)) = self.library.last_round() else {
+    /// Moves `steps` rounds through the history (back when negative). Going past the latest
+    /// round picks new wallpapers. Rounds whose files are gone are skipped, and only the round
+    /// reached is shown.
+    fn navigate(&mut self, steps: i32) {
+        if steps == 0 {
             return;
-        };
-        let mut round = self.position.unwrap_or(last) - 1;
-        // Skip rounds whose files were deleted since (banned, rotated out).
-        while round >= 1 {
-            if self.show_round(round) {
-                self.position = Some(round);
+        }
+        let last = match self.library.last_round() {
+            Ok(Some(last)) => last,
+            _ => {
+                if steps > 0 {
+                    self.rotate();
+                }
                 return;
             }
-            round -= 1;
+        };
+        let from = self.position.unwrap_or(last);
+        let direction: i64 = if steps > 0 { 1 } else { -1 };
+        let mut remaining = steps.unsigned_abs();
+        let mut target = None;
+        let mut round = from + direction;
+        while remaining > 0 && round >= 1 && round <= last {
+            if self.round_available(round) {
+                target = Some(round);
+                remaining -= 1;
+            }
+            round += direction;
         }
+        if steps > 0 && remaining > 0 {
+            self.rotate(); // past the latest
+        } else if let Some(round) = target
+            && self.show_round(round)
+        {
+            self.position = (round < last).then_some(round);
+        }
+    }
+
+    /// Whether a past round can be shown again: all its files are there, none being banned.
+    fn round_available(&self, round: i64) -> bool {
+        let Ok(picks) = self.library.round(round) else {
+            return false;
+        };
+        !picks.is_empty()
+            && picks
+                .iter()
+                .all(|(_, id)| !self.is_being_banned(id) && self.path_of(id).is_some())
     }
 
     /// Shows a past round again, without recording it. False if one of its files is gone.
@@ -272,6 +392,7 @@ impl Engine {
         match self.apply(&pictures) {
             Ok(()) => {
                 self.next_rotation = Instant::now() + self.interval();
+                self.position = Some(round);
                 self.after_change(&picks);
                 true
             }
@@ -286,6 +407,40 @@ impl Engine {
         let record = self.library.file(id).ok().flatten()?;
         let path = self.images_dir.join(record.filename);
         path.is_file().then_some(path)
+    }
+
+    /// Every wallpaper that may be shown: on disk, and not being banned.
+    fn showable(&self) -> Option<Vec<Picture>> {
+        let records = match self.library.files() {
+            Ok(records) => records,
+            Err(err) => {
+                tracing::error!("Cannot read the library: {err}");
+                return None;
+            }
+        };
+        Some(
+            records
+                .into_iter()
+                .filter(|r| !self.is_being_banned(&r.id))
+                .map(|r| Picture {
+                    id: r.id,
+                    work: r.work,
+                    size: r.size,
+                    favourite: r.favourite,
+                })
+                .collect(),
+        )
+    }
+
+    fn save_rotation(&mut self) {
+        match serde_json::to_string(self.rotation.state()) {
+            Ok(json) => {
+                if let Err(err) = self.library.set_meta(ROTATION_STATE, &json) {
+                    tracing::warn!("Cannot save the rotation: {err}");
+                }
+            }
+            Err(err) => tracing::warn!("Cannot save the rotation: {err}"),
+        }
     }
 
     /// Picks and applies the next wallpapers.
@@ -307,22 +462,9 @@ impl Engine {
         if let Err(err) = self.library.remember_screens(&sizes) {
             tracing::warn!("Cannot remember the screens: {err}");
         }
-        let records = match self.library.files() {
-            Ok(records) => records,
-            Err(err) => {
-                tracing::error!("Cannot read the library: {err}");
-                return;
-            }
+        let Some(pictures) = self.showable() else {
+            return;
         };
-        let pictures: Vec<Picture> = records
-            .iter()
-            .map(|r| Picture {
-                id: r.id.clone(),
-                work: r.work.clone(),
-                size: r.size,
-                favourite: r.favourite,
-            })
-            .collect();
         let screens: Vec<Screen> = monitors
             .iter()
             .map(|m| Screen {
@@ -338,20 +480,15 @@ impl Engine {
             .next(&pictures, &screens, self.settings.rotation.mode)
         else {
             tracing::info!("Nothing to show yet");
+            self.publish();
             return;
         };
 
-        let filename_of = |id: &str| {
-            records
-                .iter()
-                .find(|r| r.id == id)
-                .map(|r| self.images_dir.join(&r.filename))
-        };
         let picks: Vec<(String, String)> = match &assignment {
             Assignment::PerScreen(picks) => picks.clone(),
             Assignment::Span(id) => screens.iter().map(|s| (s.id.clone(), id.clone())).collect(),
         };
-        let first_image = picks.first().and_then(|(_, id)| filename_of(id));
+        let first_image = picks.first().and_then(|(_, id)| self.path_of(id));
 
         // The Windows slideshow would put its own pictures back: turn it off once.
         if let (Ok(true), Some(image)) = (self.desktop.slideshow_on(), &first_image) {
@@ -365,11 +502,11 @@ impl Engine {
             Assignment::PerScreen(picks) => {
                 let files: Vec<(String, PathBuf)> = picks
                     .iter()
-                    .filter_map(|(screen, id)| Some((screen.clone(), filename_of(id)?)))
+                    .filter_map(|(screen, id)| Some((screen.clone(), self.path_of(id)?)))
                     .collect();
                 self.apply(&files)
             }
-            Assignment::Span(id) => match filename_of(id) {
+            Assignment::Span(id) => match self.path_of(id) {
                 Some(path) => self.desktop.set_span(&path),
                 None => return,
             },
@@ -382,18 +519,11 @@ impl Engine {
         if let Err(err) = self.library.record_round(&picks) {
             tracing::warn!("Cannot record the history: {err}");
         }
-        match serde_json::to_string(self.rotation.state()) {
-            Ok(json) => {
-                if let Err(err) = self.library.set_meta(ROTATION_STATE, &json) {
-                    tracing::warn!("Cannot save the rotation: {err}");
-                }
-            }
-            Err(err) => tracing::warn!("Cannot save the rotation: {err}"),
-        }
+        self.save_rotation();
         self.after_change(&picks);
     }
 
-    /// Updates the tray to what is on screen now.
+    /// Updates the tray and the palette to what is on screen now.
     fn after_change(&mut self, picks: &[(String, String)]) {
         let mut works: Vec<String> = Vec::new();
         for (_, id) in picks {
@@ -412,15 +542,12 @@ impl Engine {
         self.tray.set_favourite(favourite);
         let ids: Vec<&str> = picks.iter().map(|(_, id)| id.as_str()).collect();
         tracing::info!("Wallpaper: {}", ids.join(", "));
+        self.publish();
     }
 
     /// The picture on the main screen (the first one Windows lists).
     fn current_primary(&self) -> Option<String> {
-        let round = match self.position {
-            Some(round) => round,
-            None => self.library.last_round().ok().flatten()?,
-        };
-        let picks = self.library.round(round).ok()?;
+        let picks = self.current_picks();
         let monitors = self.desktop.monitors().ok()?;
         monitors
             .iter()
@@ -429,8 +556,19 @@ impl Engine {
             .map(|(_, id)| id.clone())
     }
 
-    fn toggle_favourite(&mut self) {
-        let Some(id) = self.current_primary() else {
+    /// The picture on `screen`, or on the main screen.
+    fn picture_on(&self, screen: Option<&str>) -> Option<(String, String)> {
+        match screen {
+            Some(screen) => self.current_picks().into_iter().find(|(s, _)| s == screen),
+            None => {
+                let id = self.current_primary()?;
+                self.current_picks().into_iter().find(|(_, i)| *i == id)
+            }
+        }
+    }
+
+    fn toggle_favourite(&mut self, screen: Option<&str>) {
+        let Some((_, id)) = self.picture_on(screen) else {
             return;
         };
         let Ok(Some(record)) = self.library.file(&id) else {
@@ -439,28 +577,21 @@ impl Engine {
         let favourite = !record.favourite;
         match self.library.set_favourite(&id, favourite) {
             Ok(_) => {
-                self.tray.set_favourite(favourite);
-                self.notify(t(if favourite {
-                    "favourite_on"
-                } else {
-                    "favourite_off"
-                }));
+                tracing::info!("Favourite {id}: {favourite}");
+                if self.current_primary().as_deref() == Some(id.as_str()) {
+                    self.tray.set_favourite(favourite);
+                }
+                // The palette shows it; from the tray, a notification does.
+                if screen.is_none() {
+                    self.notify(t(if favourite {
+                        "favourite_on"
+                    } else {
+                        "favourite_off"
+                    }));
+                }
+                self.publish();
             }
             Err(err) => tracing::warn!("Cannot change the favourite: {err}"),
-        }
-    }
-
-    fn ban(&mut self) {
-        let Some(id) = self.current_primary() else {
-            return;
-        };
-        match self.library.ban(&id) {
-            Ok(filename) => {
-                tracing::info!("Banned {id} ({})", filename.unwrap_or_default());
-                self.notify(t("banned"));
-                self.rotate();
-            }
-            Err(err) => tracing::warn!("Cannot ban {id}: {err}"),
         }
     }
 
@@ -595,5 +726,6 @@ impl Engine {
                 }
             }
         }
+        self.publish();
     }
 }

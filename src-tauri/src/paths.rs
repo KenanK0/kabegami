@@ -11,6 +11,8 @@ pub struct Paths {
     pub settings: PathBuf,
     pub db: PathBuf,
     pub logs: PathBuf,
+    /// Small copies of the wallpapers, for the interface.
+    pub thumbs: PathBuf,
     /// The wallpaper folder of a new install: `Pictures\Kabegami`.
     pub default_images: PathBuf,
 }
@@ -27,6 +29,7 @@ impl Paths {
             settings: data.join("settings.json"),
             db: data.join(kabegami_core::library::DB_FILENAME),
             logs: data.join("logs"),
+            thumbs: data.join("thumbs"),
             default_images: pictures.join("Kabegami"),
             data,
         }

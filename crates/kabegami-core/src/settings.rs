@@ -355,6 +355,7 @@ pub struct AppSettings {
     pub images_dir: Option<std::path::PathBuf>,
     pub rotation: RotationSettings,
     pub downloads: DownloadSettings,
+    pub shortcuts: ShortcutSettings,
     pub start_with_system: bool,
 }
 
@@ -365,7 +366,25 @@ impl Default for AppSettings {
             images_dir: None,
             rotation: RotationSettings::default(),
             downloads: DownloadSettings::default(),
+            shortcuts: ShortcutSettings::default(),
             start_with_system: true,
+        }
+    }
+}
+
+/// Global keyboard shortcuts, in the `Super+Ctrl+W` form (`Super` is the Windows key).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShortcutSettings {
+    /// Opens the palette.
+    pub palette: String,
+}
+
+impl Default for ShortcutSettings {
+    fn default() -> Self {
+        Self {
+            // Not Win+Alt+W: the Xbox Game Bar holds it on many PCs (broadcast).
+            palette: "Super+Ctrl+W".into(),
         }
     }
 }

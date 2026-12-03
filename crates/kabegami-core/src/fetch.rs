@@ -293,7 +293,9 @@ impl<'a> Fetcher<'a> {
             return Ok(Outcome::Skipped);
         }
 
-        match self.library.rejection(id)? {
+        let tags = match self.library.rejection(id)? {
+            // The user banned it: never again.
+            Some(cached) if cached.is_ban() => return Ok(Outcome::Skipped),
             Some(cached) => {
                 // Without tags the refusal is permanent (broken image, deleted wallpaper).
                 let Some(names) = cached.tag_names else {
@@ -303,6 +305,7 @@ impl<'a> Fetcher<'a> {
                 if self.reason(work, &names, &ids, item.favorites).is_some() {
                     return Ok(Outcome::Skipped);
                 }
+                (names, ids)
             }
             None => match self.api.wallpaper(id)? {
                 None => return self.refuse(work, id, "no longer on Wallhaven", None),
@@ -317,9 +320,10 @@ impl<'a> Fetcher<'a> {
                             Some((&info.tag_names, &info.tag_ids)),
                         );
                     }
+                    (info.tag_names, info.tag_ids)
                 }
             },
-        }
+        };
 
         self.check_cancel()?;
         let Some(data) = self.api.download(&item.url) else {
@@ -346,6 +350,10 @@ impl<'a> Fetcher<'a> {
         {
             None => Ok(Outcome::Failed),
             Some(filename) => {
+                // Kept for its info card, and to suggest tags to block if it gets banned.
+                if tags.0.len() == tags.1.len() {
+                    self.library.set_tags(id, &tags.0, &tags.1)?;
+                }
                 tracing::info!("{}: + {filename}", work.name);
                 self.emit(FetchEvent::Downloaded {
                     work: work.name.clone(),
