@@ -17,6 +17,8 @@ pub trait Shell: Send {
     fn publish(&self, view: PaletteView);
     fn notify(&self, body: &str);
     fn open_url(&self, url: &str);
+    /// Opens a picture with the system's own viewer.
+    fn open_file(&self, path: &Path);
     fn set_paused(&self, on: bool);
     /// Whether the main screen's wallpaper is a favourite.
     fn set_favourite(&self, on: bool);
@@ -63,6 +65,13 @@ impl Shell for AppShell {
     fn open_url(&self, url: &str) {
         if let Err(err) = self.app.opener().open_url(url, None::<&str>) {
             tracing::warn!("Cannot open the browser: {err}");
+        }
+    }
+
+    fn open_file(&self, path: &Path) {
+        let path = path.display().to_string();
+        if let Err(err) = self.app.opener().open_path(&path, None::<&str>) {
+            tracing::warn!("Cannot open {path}: {err}");
         }
     }
 

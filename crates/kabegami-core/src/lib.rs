@@ -8,6 +8,7 @@ pub mod fetch;
 pub mod filters;
 pub mod legacy_import;
 pub mod library;
+pub mod local;
 pub mod packs;
 pub mod preview;
 pub mod recheck;

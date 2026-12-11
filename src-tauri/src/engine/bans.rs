@@ -6,12 +6,13 @@ use std::collections::HashSet;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kabegami_core::filters::Blocklist;
+use kabegami_core::local::is_local;
 use kabegami_core::rotation::{Assignment, Mode, Screen};
 use kabegami_core::suggest::tag_to_block;
 
 use super::{Command, Engine};
 use crate::i18n::t;
-use crate::palette::fetch_tags;
+use crate::palette::fetch_details;
 
 /// How long a ban from the palette can be undone.
 pub(super) const UNDO_WINDOW: Duration = Duration::from_secs(10);
@@ -101,14 +102,15 @@ impl Engine {
             Ok(filename) => {
                 tracing::info!("Banned {id} ({})", filename.unwrap_or_default());
                 self.thumb_urls.remove(id);
-                if tags_known {
+                if tags_known || is_local(id) {
                     self.update_suggestion();
                 } else {
                     let (id, tx) = (id.to_string(), self.tx.clone());
                     let _ = std::thread::Builder::new()
                         .name("kabegami-ban-tags".into())
                         .spawn(move || {
-                            if let Some((names, ids)) = fetch_tags(&id, 2) {
+                            if let Some(details) = fetch_details(&id, 2) {
+                                let (names, ids) = (details.tag_names, details.tag_ids);
                                 let _ = tx.send(Command::BanTags { id, names, ids });
                             }
                         });

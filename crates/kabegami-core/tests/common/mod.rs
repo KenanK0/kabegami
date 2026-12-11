@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use kabegami_core::fetch::{CancelFlag, FetchError, Fetcher, WorkReport};
-use kabegami_core::library::{DB_FILENAME, Library};
+use kabegami_core::library::{Credits, DB_FILENAME, Library};
 use kabegami_core::settings::{Defaults, EngineConfig, Kind, Work};
 use kabegami_core::wallhaven::{
     Search, SearchItem, SearchPage, Sorting, WallhavenApi, WallhavenError, WallpaperInfo,
@@ -128,6 +128,10 @@ impl FakeSource {
                     favorites: wall.favorites,
                     tag_names: strings(wall.tags),
                     tag_ids: wall.tag_ids.to_vec(),
+                    credits: Credits {
+                        uploader: Some(format!("by-{id}")),
+                        source: None,
+                    },
                 },
             );
             self.images.insert(

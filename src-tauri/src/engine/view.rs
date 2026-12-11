@@ -13,7 +13,7 @@ use super::Engine;
 use super::bans::UNDO_WINDOW;
 use crate::first_run::{INSTALLED_AT, LAST_FETCH_AT};
 use crate::palette::{
-    FetchView, PaletteView, PendingBanView, PictureView, ScreenView, SuggestionView, wallhaven_url,
+    FetchView, PaletteView, PendingBanView, PictureView, ScreenView, SuggestionView,
 };
 
 impl Engine {
@@ -116,6 +116,7 @@ impl Engine {
     fn picture_view(&mut self, id: &str) -> Option<PictureView> {
         let record = self.library.file(id).ok().flatten()?;
         let (thumb, swatch) = self.thumb(&record);
+        let credits = self.library.credits(id).ok().flatten().unwrap_or_default();
         Some(PictureView {
             id: record.id.clone(),
             work: record.work.clone(),
@@ -125,7 +126,8 @@ impl Engine {
             thumb,
             swatch,
             added_at: record.added_at.clone(),
-            url: wallhaven_url(&record.id),
+            file: record.is_local().then(|| record.name().to_string()),
+            uploader: credits.uploader,
         })
     }
 

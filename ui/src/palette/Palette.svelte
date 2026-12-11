@@ -8,7 +8,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import type { Action, Info, PaletteView } from "./types";
-  import { date, size, t } from "./i18n";
+  import { date, size, t, website } from "./i18n";
 
   let view = $state<PaletteView | null>(null);
   /** The screen the palette acts on: the one under the mouse when it opened. */
@@ -164,7 +164,7 @@
         mode = mode === "info" ? "main" : "info";
         break;
       case "Enter":
-        if (mode === "info" && picture) act({ action: "open_wallhaven", id: picture.id });
+        if (mode === "info" && picture) act({ action: "open_page", id: picture.id });
         break;
       case "Tab":
         if (screens.length < 2) return;
@@ -260,14 +260,25 @@
             {#if picture}
               <h1 class="title">{picture.work}</h1>
               {#if mode === "info"}
-                <p class="line">{t.wallhaven(picture.id)}</p>
+                <p class="line">{picture.file ?? t.wallhaven(picture.id)}</p>
                 <p class="line">
                   {info ? t.image(info.format) : ""}{info && picture.width ? ", " : ""}{size(picture.width, picture.height)}
                 </p>
                 <p class="line">{t.added(date(picture.addedAt))}</p>
                 {#if picture.favourite}<p class="line favourite">{t.isFavourite}</p>{/if}
+                {#if info?.uploader}<p class="line">{t.uploadedBy(info.uploader)}</p>{/if}
+                {#if info?.source}
+                  {@const site = website(info.source)}
+                  {#if site}
+                    <button class="link" onclick={() => act({ action: "open_source", id: picture.id })}>{t.source(site)}</button>
+                  {:else}
+                    <p class="line">{t.source(info.source)}</p>
+                  {/if}
+                {/if}
                 <p class="tags">
-                  {#if infoLoading}
+                  {#if picture.file}
+                    <!-- The user's own: no tags. -->
+                  {:else if infoLoading}
                     {t.tagsLoading}
                   {:else if info?.tags?.length}
                     {t.tags} : {info.tags.join(", ")}
@@ -275,12 +286,12 @@
                     {t.tagsOffline}
                   {/if}
                 </p>
-                <button class="link" onclick={() => act({ action: "open_wallhaven", id: picture.id })}>
-                  {t.openWallhaven}<kbd>{t.enterKey}</kbd>
+                <button class="link" onclick={() => act({ action: "open_page", id: picture.id })}>
+                  {picture.file ? t.openFile : t.openWallhaven}<kbd>{t.enterKey}</kbd>
                 </button>
               {:else}
                 <p class="line">
-                  Wallhaven {picture.id}{picture.width ? `, ${size(picture.width, picture.height)}` : ""}
+                  {picture.file ?? `Wallhaven ${picture.id}`}{picture.width ? `, ${size(picture.width, picture.height)}` : ""}
                 </p>
                 {#if picture.favourite}<p class="line favourite">{t.isFavourite}</p>{/if}
               {/if}

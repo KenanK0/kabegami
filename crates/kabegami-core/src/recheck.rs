@@ -94,6 +94,7 @@ impl TagCache {
             favorites: c.favorites,
             tag_names: c.tag_names,
             tag_ids: c.tag_ids,
+            ..WallpaperInfo::default()
         }))
     }
 
@@ -176,6 +177,7 @@ pub fn plan(
 
     // Oldest first: the order duplicates and caps are decided in.
     let mut files = library.files()?;
+    files.retain(|r| !r.is_local()); // the user's own: no rule applies
     files.sort_by(|a, b| a.added_at.cmp(&b.added_at));
 
     let mut candidates = Vec::new();

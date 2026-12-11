@@ -90,7 +90,9 @@
   function label(s: ScreenView) {
     const p = s.picture!;
     return {
-      meta: t.wallhavenLine(p.id, size(lang, p.width, p.height)),
+      meta: p.file
+        ? [p.file, size(lang, p.width, p.height)].filter(Boolean).join(", ")
+        : t.wallhavenLine(p.id, size(lang, p.width, p.height)),
       note: p.favourite ? t.inFavourites : t.addedOn(longDate(lang, p.addedAt)),
     };
   }
@@ -137,7 +139,8 @@
           {#if p}
             {@const l = label(r.screen)}
             <h2 class="work-name title">{p.work}</h2>
-            <p class="soft">{l.meta}</p>
+            <p class="soft meta">{l.meta}</p>
+            {#if p.uploader}<p class="soft">{t.uploadedBy(p.uploader)}</p>{/if}
             <p class="soft">{l.note}</p>
             <div class="actions">
               <button
@@ -155,8 +158,8 @@
                 {t.ban}
                 {#if r.screen === main}<kbd>B</kbd>{/if}
               </button>
-              <button class="button quiet" onclick={() => ipc.act({ action: "open_wallhaven", id: p.id })}>
-                {t.openWallhaven}
+              <button class="button quiet" onclick={() => ipc.act({ action: "open_page", id: p.id })}>
+                {p.file ? t.openFile : t.openWallhaven}
               </button>
             </div>
           {/if}

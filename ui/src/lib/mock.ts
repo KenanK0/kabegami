@@ -81,6 +81,7 @@ function generated(): MockPicture[] {
         height: 2160,
         favourite: i % 4 === 0,
         addedAt: new Date(Date.now() - (w * 9 + i) * 36e5 * 7).toISOString(),
+        file: null,
         swatch: {
           dominant: `hsl(${h} 35% ${18 + i * 2}%)`,
           vivid: `hsl(${(h + 30) % 360} 70% 60%)`,
@@ -90,6 +91,22 @@ function generated(): MockPicture[] {
     }
   });
   return pictures;
+}
+
+/** One of the user's own folders. */
+const OWN_FOLDER = "Photos";
+
+function ownPictures(): MockPicture[] {
+  return [0, 1, 2].map((i) => ({
+    id: `local${String(i).repeat(32)}`,
+    work: OWN_FOLDER,
+    width: 4032,
+    height: 3024,
+    favourite: i === 0,
+    addedAt: new Date(Date.now() - i * 864e5).toISOString(),
+    file: `IMG_20260${i + 1}12.jpg`,
+    swatch: { dominant: `hsl(${200 + i * 20} 40% 35%)`, vivid: "#e0b070", light: false },
+  }));
 }
 
 let pictures: MockPicture[] = [];
@@ -106,8 +123,9 @@ async function loadPictures() {
     // No real pictures: gradients.
   }
   if (!real) pictures = generated();
+  pictures.push(...ownPictures());
   const byId = new Map(pictures.map((p) => [p.id, p]));
-  const url = (id: string) => (real && byId.has(id) ? `/mock/${id}.jpg` : gradient(byId.get(id)?.swatch ?? EXTREMES.black));
+  const url = (id: string) => (real && byId.get(id)?.file === undefined && byId.has(id) ? `/mock/${id}.jpg` : gradient(byId.get(id)?.swatch ?? EXTREMES.black));
   usePictures(url, url);
 }
 
@@ -115,8 +133,9 @@ async function loadPictures() {
 
 function works(): Work[] {
   if (!real) return WORKS;
+  const mine = pictures.filter((p) => p.work !== OWN_FOLDER);
   const known = [packFiles, gamesPack].flatMap((p) => p.works);
-  const names = [...new Set(pictures.map((p) => p.work))];
+  const names = [...new Set(mine.map((p) => p.work))];
   return names.map((name) => {
     const pack = known.find((w) => (typeof w.name === "string" ? w.name : w.name.fr) === name);
     return {
@@ -168,7 +187,8 @@ function picture(id: string) {
     thumb: null,
     swatch,
     addedAt: p.addedAt,
-    url: `https://wallhaven.cc/w/${p.id}`,
+    file: p.file ?? null,
+    uploader: p.file ? null : "someone",
   };
 }
 
@@ -354,6 +374,7 @@ export async function install() {
       works: setupPending ? [] : works(),
     },
     images_dir: null,
+    local_folders: ["C:\\Users\\you\\Pictures\\Photos"],
     rotation: { interval_minutes: 1, on_unlock: true, mode: "coordinated", paused: false, transition: true },
     downloads: { mode: "automatic_with_summary" },
     shortcuts: { palette: "Super+Ctrl+W" },
@@ -403,6 +424,7 @@ export async function install() {
             return {
               name: w.name,
               kind: w.kind,
+              local: false,
               tags: w.tags,
               perRun: w.per_run,
               cap: w.cap,
@@ -415,6 +437,7 @@ export async function install() {
             .map((name) => ({
               name,
               kind: null,
+              local: name === OWN_FOLDER,
               tags: [],
               perRun: 0,
               cap: 0,

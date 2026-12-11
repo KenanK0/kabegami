@@ -47,9 +47,9 @@
           <button class="tool text" onclick={() => banDialog?.open(p.id, p.work)}>{t.ban}</button>
           <button
             class="tool"
-            title={t.openWallhaven}
-            aria-label={t.openWallhaven}
-            onclick={() => ipc.act({ action: "open_wallhaven", id: p.id })}
+            title={p.file ? t.openFile : t.openWallhaven}
+            aria-label={p.file ? t.openFile : t.openWallhaven}
+            onclick={() => ipc.act({ action: "open_page", id: p.id })}
           >
             <svg viewBox="0 0 16 16"><path d="M9 3h4v4M13 3 7.5 8.5M11 9.5V13H3V5h3.5" /></svg>
           </button>

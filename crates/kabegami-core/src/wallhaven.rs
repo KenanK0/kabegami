@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::library::Credits;
 use crate::settings::Ratio;
 
 pub const API_URL: &str = "https://wallhaven.cc/api/v1";
@@ -45,13 +46,14 @@ pub struct SearchPage {
 }
 
 /// A wallpaper's details, with its tags (names lowercased and trimmed).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WallpaperInfo {
     pub id: String,
     pub url: String,
     pub favorites: u32,
     pub tag_names: Vec<String>,
     pub tag_ids: Vec<u32>,
+    pub credits: Credits,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -361,6 +363,12 @@ impl<T: Transport, C: Clock> WallhavenApi for WallhavenClient<T, C> {
                 .iter()
                 .filter_map(|t| t["id"].as_u64().and_then(|n| u32::try_from(n).ok()))
                 .collect(),
+            credits: Credits {
+                uploader: as_text(&data["uploader"]["username"]).filter(|u| !u.is_empty()),
+                source: as_text(&data["source"])
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+            },
         }))
     }
 

@@ -154,3 +154,13 @@ fn the_strict_filter_is_the_fetchers_own() {
         kabegami_core::settings::STRICT_BLOCKLIST.map(String::from)
     );
 }
+
+#[test]
+fn a_big_screen_asks_for_bigger_pictures() {
+    use kabegami_core::settings::min_resolution;
+    assert_eq!(min_resolution(&[]), (1920, 1080));
+    assert_eq!(min_resolution(&[(1920, 1080), (1366, 768)]), (1920, 1080));
+    assert_eq!(min_resolution(&[(1920, 1080), (3840, 2160)]), (2560, 1440));
+    assert_eq!(min_resolution(&[(1440, 2560)]), (2560, 1440));
+    assert_eq!(min_resolution(&[(2560, 1080)]), (1920, 1080));
+}

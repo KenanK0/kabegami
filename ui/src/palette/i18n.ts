@@ -35,6 +35,9 @@ const fr = {
   tagsLoading: "Recherche des tags…",
   tagsOffline: "Tags indisponibles hors connexion.",
   openWallhaven: "Ouvrir sur Wallhaven",
+  openFile: "Ouvrir l'image",
+  uploadedBy: (name: string) => `Publié par ${name}`,
+  source: (where: string) => `Source : ${where}`,
   empty: "Aucun fond pour l'instant.",
   emptyHint: "Kabegami en télécharge au prochain passage, ou tout de suite :",
   downloadNow: "Télécharger maintenant",
@@ -72,6 +75,9 @@ const en: typeof fr = {
   tagsLoading: "Looking up the tags…",
   tagsOffline: "Tags unavailable offline.",
   openWallhaven: "Open on Wallhaven",
+  openFile: "Open the picture",
+  uploadedBy: (name: string) => `Uploaded by ${name}`,
+  source: (where: string) => `Source: ${where}`,
   empty: "No wallpaper yet.",
   emptyHint: "Kabegami downloads some on its next run, or right now:",
   downloadNow: "Download now",
@@ -95,4 +101,14 @@ export function size(width: number | null, height: number | null): string {
 export function date(iso: string): string {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : dates.format(d);
+}
+
+/** "www.pixiv.net" for an address; null for anything else. */
+export function website(source: string): string | null {
+  if (!/^https?:\/\//.test(source)) return null;
+  try {
+    return new URL(source).hostname.replace(/^www\./, "");
+  } catch {
+    return null;
+  }
 }

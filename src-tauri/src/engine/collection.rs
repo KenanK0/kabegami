@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use kabegami_core::library::Library;
+use kabegami_core::local::inside;
 use kabegami_core::settings::AppSettings;
 
 use super::Engine;
@@ -115,6 +116,18 @@ impl Engine {
         }
 
         let folder = images_dir(&new, &self.paths);
+        let mut unique: Vec<std::path::PathBuf> = Vec::new();
+        for path in std::mem::take(&mut new.local_folders) {
+            if inside(&path, &folder) {
+                let mut problem = Problem::new("ownFolder", path.display());
+                problem.field = Some("local_folders".into());
+                return Err(vec![problem]);
+            }
+            if !unique.iter().any(|p| inside(p, &path) && inside(&path, p)) {
+                unique.push(path);
+            }
+        }
+        new.local_folders = unique;
         if folder != self.images_dir
             && let Err(err) = usable(&folder)
         {
@@ -180,6 +193,9 @@ impl Engine {
         {
             self.update_suggestion();
         }
+        if old.local_folders != self.settings.local_folders {
+            self.scan_folders();
+        }
         self.save_settings();
         tracing::info!("Settings saved");
         self.changed();
@@ -190,7 +206,9 @@ impl Engine {
         self.save_settings();
         if !keep_files {
             let mut records = self.library.files().unwrap_or_default();
-            records.retain(|r| r.work == name && !r.favourite && !self.is_being_banned(&r.id));
+            records.retain(|r| {
+                r.work == name && !r.is_local() && !r.favourite && !self.is_being_banned(&r.id)
+            });
             let mut removed = 0;
             for record in &records {
                 match self.library.delete(&record.id) {

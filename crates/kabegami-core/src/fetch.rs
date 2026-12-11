@@ -18,6 +18,9 @@ use crate::wallhaven::{Search, SearchItem, Sorting, WallhavenApi, WallhavenError
 pub const TOPLIST_RANGE: &str = "1M";
 pub const TOPLIST_PAGES: u32 = 3;
 
+/// In a light run, a full work gets this fraction of its usual new wallpapers.
+const LIGHT_SHARE: u32 = 5;
+
 /// Stops a run between two steps (the Stop button, quitting the app).
 #[derive(Debug, Clone, Default)]
 pub struct CancelFlag(Arc<AtomicBool>);
@@ -111,6 +114,7 @@ pub struct Fetcher<'a> {
     cancel: CancelFlag,
     blocklist: Option<Blocklist>,
     image_rules: ImageRules,
+    light: bool,
     on_event: Option<EventHandler<'a>>,
 }
 
@@ -128,8 +132,24 @@ impl<'a> Fetcher<'a> {
             cancel,
             blocklist: Blocklist::compile(&config.blocklist),
             image_rules: ImageRules::from_defaults(&config.defaults),
+            light: false,
             on_event: None,
         }
+    }
+
+    /// Goes easy on the connection: a work that is already full only gets a few new wallpapers,
+    /// enough to keep it fresh.
+    pub fn light(mut self, light: bool) -> Self {
+        self.light = light;
+        self
+    }
+
+    /// How many new wallpapers the work gets in this run.
+    fn quota(&self, work: &Work) -> Result<u32, LibraryError> {
+        if self.light && self.library.is_full(&work.name, work.cap)? {
+            return Ok((work.per_run / LIGHT_SHARE).max(1));
+        }
+        Ok(work.per_run)
     }
 
     /// Calls `f` for every step of the run.
@@ -148,19 +168,20 @@ impl<'a> Fetcher<'a> {
         let mut reports = Vec::new();
         let mut unused_slots = 0;
         for work in config.regular_works() {
-            let report = self.process(work, work.per_run)?;
+            let report = self.process(work, self.quota(work)?)?;
             if report.exhausted {
                 unused_slots += report.target.saturating_sub(report.downloaded);
             }
             reports.push(report);
         }
         if let Some(discovery) = config.discovery() {
-            let target = (discovery.per_run + unused_slots).min(discovery.cap);
+            let quota = self.quota(discovery)?;
+            let target = (quota + unused_slots).min(discovery.cap);
             if unused_slots > 0 {
                 tracing::info!(
                     "{} gets {} extra slot(s) from exhausted works",
                     discovery.name,
-                    target.saturating_sub(discovery.per_run)
+                    target.saturating_sub(quota)
                 );
             }
             reports.push(self.process(discovery, target)?);
@@ -299,6 +320,7 @@ impl<'a> Fetcher<'a> {
             return Ok(Outcome::Skipped);
         }
 
+        let mut credits = None;
         let tags = match self.library.rejection(id)? {
             // The user banned it: never again.
             Some(cached) if cached.is_ban() => return Ok(Outcome::Skipped),
@@ -326,6 +348,7 @@ impl<'a> Fetcher<'a> {
                             Some((&info.tag_names, &info.tag_ids)),
                         );
                     }
+                    credits = Some(info.credits);
                     (info.tag_names, info.tag_ids)
                 }
             },
@@ -359,6 +382,9 @@ impl<'a> Fetcher<'a> {
                 // Kept for its info card, and to suggest tags to block if it gets banned.
                 if tags.0.len() == tags.1.len() {
                     self.library.set_tags(id, &tags.0, &tags.1)?;
+                }
+                if let Some(credits) = &credits {
+                    self.library.set_credits(id, credits)?;
                 }
                 tracing::info!("{}: + {filename}", work.name);
                 self.emit(FetchEvent::Downloaded {

@@ -19,7 +19,7 @@ pub const DB_FILENAME: &str = "library.db";
 /// After this many failed downloads of the same wallpaper (over several runs), give up on it.
 pub const MAX_DOWNLOAD_FAILURES: u32 = 3;
 
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 
 /// Step 3: favourites, remembered screens, what was shown where, and small app values.
 const SCHEMA_V2: &str = "
@@ -89,6 +89,14 @@ CREATE TABLE forgotten (
     favourite INTEGER NOT NULL,
     tag_ids   TEXT              -- JSON array; NULL when the tags were never fetched
 ) WITHOUT ROWID;
+";
+
+/// The user's own folders (`folder` is set, and `filename` is the whole path), and who to credit
+/// for each wallpaper (NULL when never asked, empty when nobody is named).
+const SCHEMA_V6: &str = "
+ALTER TABLE images ADD COLUMN folder TEXT;
+ALTER TABLE images ADD COLUMN uploader TEXT;
+ALTER TABLE images ADD COLUMN source TEXT;
 ";
 
 /// The reason recorded when the user bans a wallpaper; with the user's own reason it reads
@@ -179,6 +187,36 @@ pub struct FileRecord {
     pub size: Option<(u32, u32)>,
     /// Kept forever, outside the work's cap, and shown twice as often.
     pub favourite: bool,
+    /// For a picture of one of the user's own folders: that folder. Its `filename` is then the
+    /// whole path, and Kabegami never touches the file.
+    pub folder: Option<String>,
+}
+
+impl FileRecord {
+    pub fn is_local(&self) -> bool {
+        self.folder.is_some()
+    }
+
+    /// The file's own name, without its folder.
+    pub fn name(&self) -> &str {
+        match self.folder {
+            Some(_) => self
+                .filename
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or(&self.filename),
+            None => &self.filename,
+        }
+    }
+}
+
+/// Who a wallpaper comes from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Credits {
+    /// Who put it on Wallhaven.
+    pub uploader: Option<String>,
+    /// Where they say it comes from: often the artist's page.
+    pub source: Option<String>,
 }
 
 /// A wallpaper the user banned.
@@ -210,6 +248,8 @@ pub struct WorkCount {
     pub work: String,
     pub wallpapers: u32,
     pub favourites: u32,
+    /// One of the user's own folders.
+    pub local: bool,
 }
 
 /// A tag search's key: case and spaces do not matter.
@@ -319,7 +359,7 @@ pub(crate) fn image_size(path: &Path) -> Option<(u32, u32)> {
         .ok()
 }
 
-const FILE_COLUMNS: &str = "id, work, filename, added_at, md5, width, height, favourite";
+const FILE_COLUMNS: &str = "id, work, filename, added_at, md5, width, height, favourite, folder";
 
 /// What [`Library::open`] changed to match the folder.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -347,7 +387,7 @@ impl Library {
     pub fn open(db_path: &Path, images_dir: &Path, work_names: &[String]) -> Result<Self> {
         let mut library = Self::open_unreconciled(db_path, images_dir)?;
         if !library.folder_available()
-            && library.file_ids()?.is_empty()
+            && library.files()?.iter().all(FileRecord::is_local)
             && let Err(err) = std::fs::create_dir_all(images_dir)
         {
             tracing::warn!("Cannot make the folder {}: {err}", images_dir.display());
@@ -358,6 +398,7 @@ impl Library {
 
     /// [`Library::open`] without looking at the folder, for the legacy import (which must fill
     /// the database before files are adopted with their modification time).
+    ///
     /// Opens without matching the database to the folder: for a second connection, while the
     /// app's main one already did.
     pub fn open_unreconciled(db_path: &Path, images_dir: &Path) -> Result<Self> {
@@ -467,9 +508,9 @@ impl Library {
 
     /// The work's wallpaper ids, oldest first.
     pub fn work_ids(&self, work: &str) -> Result<Vec<String>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id FROM images WHERE work = ?1 ORDER BY added_at, seq")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM images WHERE work = ?1 AND folder IS NULL ORDER BY added_at, seq",
+        )?;
         let rows = stmt.query_map([work], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -481,6 +522,16 @@ impl Library {
                     r.get(0)
                 })?;
         Ok(n as usize)
+    }
+
+    /// Whether the work already has as many wallpapers as it keeps (favourites do not count).
+    pub fn is_full(&self, work: &str, cap: u32) -> Result<bool> {
+        let n: u32 = self.conn.query_row(
+            "SELECT COUNT(*) FROM images WHERE work = ?1 AND favourite = 0 AND folder IS NULL",
+            [work],
+            |r| r.get(0),
+        )?;
+        Ok(n >= cap)
     }
 
     pub fn rejection(&self, id: &str) -> Result<Option<Rejection>> {
@@ -651,15 +702,18 @@ impl Library {
     }
 
     /// Deletes the file and forgets it; the id stays seen. Returns the file name, if it was known.
+    /// The user's own pictures are only forgotten: their files are never deleted.
     pub fn delete(&mut self, id: &str) -> Result<Option<String>> {
         self.conn
             .execute("DELETE FROM forgotten WHERE id = ?1", [id])?;
         let Some(record) = self.file(id)? else {
             return Ok(None);
         };
-        match std::fs::remove_file(self.images_dir.join(&record.filename)) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
-            _ => {}
+        if !record.is_local() {
+            match std::fs::remove_file(self.images_dir.join(&record.filename)) {
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
+                _ => {}
+            }
         }
         self.conn
             .execute("DELETE FROM images WHERE id = ?1", [id])?;
@@ -670,7 +724,8 @@ impl Library {
     /// deleted. Returns the file names, oldest first.
     pub fn enforce_cap(&mut self, work: &str, cap: u32) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id FROM images WHERE work = ?1 AND favourite = 0 ORDER BY added_at, seq",
+            "SELECT id FROM images WHERE work = ?1 AND favourite = 0 AND folder IS NULL
+             ORDER BY added_at, seq",
         )?;
         let ids: Vec<String> = stmt
             .query_map([work], |r| r.get(0))?
@@ -835,13 +890,15 @@ impl Library {
     /// For each work in the collection: its wallpapers and how many are favourites.
     pub fn work_counts(&self) -> Result<Vec<WorkCount>> {
         let mut stmt = self.conn.prepare(
-            "SELECT work, COUNT(*), SUM(favourite) FROM images GROUP BY work ORDER BY work",
+            "SELECT work, COUNT(*), SUM(favourite), MAX(folder IS NOT NULL) FROM images
+             GROUP BY work ORDER BY work",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(WorkCount {
                 work: r.get(0)?,
                 wallpapers: r.get(1)?,
                 favourites: r.get::<_, Option<u32>>(2)?.unwrap_or(0),
+                local: r.get(3)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -940,6 +997,37 @@ impl Library {
         let rows = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?)))?;
         let pairs: Vec<(String, u32)> = rows.collect::<rusqlite::Result<_>>()?;
         Ok(Some(pairs.into_iter().unzip()))
+    }
+
+    /// Who to credit for the wallpaper, or `None` if that was never asked.
+    pub fn credits(&self, id: &str) -> Result<Option<Credits>> {
+        let row: Option<(Option<String>, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT uploader, source FROM images WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((Some(uploader), source)) = row else {
+            return Ok(None);
+        };
+        Ok(Some(Credits {
+            uploader: Some(uploader).filter(|u| !u.is_empty()),
+            source: source.filter(|s| !s.is_empty()),
+        }))
+    }
+
+    pub fn set_credits(&mut self, id: &str, credits: &Credits) -> Result<()> {
+        self.conn.execute(
+            "UPDATE images SET uploader = ?2, source = ?3 WHERE id = ?1",
+            params![
+                id,
+                credits.uploader.as_deref().unwrap_or_default(),
+                credits.source.as_deref().unwrap_or_default()
+            ],
+        )?;
+        Ok(())
     }
 
     /// The colours of the wallpaper's thumbnail, as saved by [`Library::set_swatch`].
@@ -1089,22 +1177,15 @@ impl Library {
             );
             return Ok(Reconciled::default());
         }
-        let records = self.files()?;
+        let mut records = self.files()?;
+        records.retain(|r| !r.is_local());
         let gone: Vec<&FileRecord> = records
             .iter()
             .filter(|r| !self.images_dir.join(&r.filename).is_file())
             .collect();
         let tx = self.conn.transaction()?;
         for record in &gone {
-            tx.execute(
-                "INSERT OR REPLACE INTO forgotten (id, work, filename, added_at, favourite, tag_ids)
-                 SELECT id, work, filename, added_at, favourite, CASE WHEN tagged THEN
-                     (SELECT json_group_array(tag_id) FROM image_tags WHERE image_id = images.id)
-                 END
-                 FROM images WHERE id = ?1",
-                [&record.id],
-            )?;
-            tx.execute("DELETE FROM images WHERE id = ?1", [&record.id])?;
+            forget(&tx, &record.id)?;
         }
         tx.commit()?;
         if !gone.is_empty() {
@@ -1152,7 +1233,7 @@ impl Library {
             };
             self.add(work, &id, &name, Some(&md5_file(&path)?), Some(&added_at))?;
             if let Some(f) = returning {
-                self.restore(f)?;
+                restore(&self.conn, f)?;
             }
             adopted += 1;
         }
@@ -1185,23 +1266,128 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Gives a file that came back what was known of it.
-    fn restore(&mut self, known: &Forgotten) -> Result<()> {
+    /// Matches the library to the user's own folders, `(name, folder)`: adds their new pictures,
+    /// forgets the ones that are gone and those of other folders. A folder out of reach (an
+    /// unplugged drive) is left as it was. Returns whether anything changed.
+    pub fn sync_folders(&mut self, folders: &[(String, PathBuf)]) -> Result<bool> {
+        let mut records = self.files()?;
+        records.retain(FileRecord::is_local);
+        let mut changed = false;
+
+        let (listed, others): (Vec<_>, Vec<_>) = records.into_iter().partition(|r| {
+            folders
+                .iter()
+                .any(|(_, f)| r.folder.as_deref() == f.to_str())
+        });
+        let mut gone: Vec<String> = others.into_iter().map(|r| r.id).collect();
+        let mut fresh = Vec::new();
+        for (work, folder) in folders {
+            let Some(folder_text) = folder.to_str() else {
+                tracing::warn!("{}: this folder's name cannot be used", folder.display());
+                continue;
+            };
+            let paths = match crate::local::scan(folder, &self.images_dir) {
+                Ok(paths) => paths,
+                Err(err) => {
+                    tracing::warn!("{}: {err}", folder.display());
+                    continue;
+                }
+            };
+            let there: HashSet<&str> = paths.iter().filter_map(|p| p.to_str()).collect();
+            let mut known = HashSet::new();
+            for record in &listed {
+                if record.folder.as_deref() == Some(folder_text)
+                    && !there.contains(record.filename.as_str())
+                {
+                    gone.push(record.id.clone());
+                } else {
+                    known.insert(record.filename.as_str());
+                }
+            }
+            for path in &there {
+                if known.contains(path) {
+                    continue;
+                }
+                let file = Path::new(path);
+                let id = crate::local::id_of(file);
+                if self.rejection(&id)?.is_some_and(|r| r.is_ban()) {
+                    continue;
+                }
+                let Some((w, h)) = image_size(file) else {
+                    continue;
+                };
+                if !crate::local::big_enough(w, h) {
+                    continue;
+                }
+                fresh.push((
+                    work,
+                    folder_text,
+                    id,
+                    path.to_string(),
+                    (w, h),
+                    mtime_iso(file)?,
+                ));
+            }
+        }
+
+        let known = self.forgotten()?;
         let tx = self.conn.transaction()?;
-        tx.execute(
-            "UPDATE images SET favourite = ?2, tagged = ?3 WHERE id = ?1",
-            params![known.id, known.favourite, known.tag_ids.is_some()],
-        )?;
-        if let Some(tags) = &known.tag_ids {
+        for id in &gone {
+            forget(&tx, id)?;
+            changed = true;
+        }
+        for (work, folder) in folders {
+            // The folder's name can change when another folder or work takes it.
+            changed |= tx.execute(
+                "UPDATE images SET work = ?2 WHERE folder = ?1 AND work <> ?2",
+                params![folder.to_str(), work],
+            )? > 0;
+        }
+        for (work, folder, id, path, size, at) in fresh {
+            insert_image(&tx, work, &id, &path, &at, None, Some(size))?;
             tx.execute(
-                "INSERT OR IGNORE INTO image_tags (image_id, tag_id)
-                 SELECT ?1, value FROM json_each(?2)",
-                params![known.id, tags],
+                "UPDATE images SET folder = ?2 WHERE id = ?1",
+                params![id, folder],
             )?;
+            if let Some(known) = known.get(&path) {
+                restore(&tx, known)?;
+            }
+            tx.execute("DELETE FROM forgotten WHERE id = ?1", [&id])?;
+            changed = true;
         }
         tx.commit()?;
-        Ok(())
+        Ok(changed)
     }
+}
+
+/// Drops a picture from the library, remembering what is needed if it comes back.
+fn forget(conn: &Connection, id: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO forgotten (id, work, filename, added_at, favourite, tag_ids)
+         SELECT id, work, filename, added_at, favourite, CASE WHEN tagged THEN
+             (SELECT json_group_array(tag_id) FROM image_tags WHERE image_id = images.id)
+         END
+         FROM images WHERE id = ?1",
+        [id],
+    )?;
+    conn.execute("DELETE FROM images WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// Gives a file that came back what was known of it.
+fn restore(conn: &Connection, known: &Forgotten) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE images SET favourite = ?2, tagged = ?3 WHERE id = ?1",
+        params![known.id, known.favourite, known.tag_ids.is_some()],
+    )?;
+    if let Some(tags) = &known.tag_ids {
+        conn.execute(
+            "INSERT OR IGNORE INTO image_tags (image_id, tag_id)
+             SELECT ?1, value FROM json_each(?2)",
+            params![known.id, tags],
+        )?;
+    }
+    Ok(())
 }
 
 /// What is kept of a file that vanished from the folder.
@@ -1227,6 +1413,7 @@ fn file_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileRecord> {
         md5: row.get(4)?,
         size,
         favourite: row.get(7)?,
+        folder: row.get(8)?,
     })
 }
 
@@ -1324,6 +1511,9 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     }
     if version < 5 {
         tx.execute_batch(SCHEMA_V5)?;
+    }
+    if version < 6 {
+        tx.execute_batch(SCHEMA_V6)?;
     }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
     tx.commit()?;

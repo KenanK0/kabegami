@@ -15,7 +15,10 @@ export interface Picture {
   thumb: string | null;
   swatch: Swatch | null;
   addedAt: string;
-  url: string;
+  /** The file's name, for a picture of the user's own folders. */
+  file: string | null;
+  /** Who put it on Wallhaven, if known. */
+  uploader: string | null;
 }
 
 export interface ScreenView {
@@ -79,7 +82,9 @@ export interface Info {
   addedAt: string;
   favourite: boolean;
   tags: string[] | null;
-  url: string;
+  uploader: string | null;
+  /** Where its uploader says it comes from: an address, or a few words. */
+  source: string | null;
 }
 
 export type Action =
@@ -88,7 +93,8 @@ export type Action =
   | { action: "favourite"; screen: string }
   | { action: "ban"; screen: string; reason: string }
   | { action: "undo" }
-  | { action: "open_wallhaven"; id: string }
+  | { action: "open_page"; id: string }
+  | { action: "open_source"; id: string }
   | { action: "block_tag"; tag_id: number; name: string }
   | { action: "dismiss_suggestion"; tag_id: number }
   | { action: "download_now" };

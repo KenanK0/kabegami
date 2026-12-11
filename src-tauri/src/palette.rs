@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use kabegami_core::library::Library;
 use kabegami_core::thumbs::Swatch;
-use kabegami_core::wallhaven::{ClientOptions, WallhavenApi, WallhavenClient};
+use kabegami_core::wallhaven::{ClientOptions, WallhavenApi, WallhavenClient, WallpaperInfo};
 use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow,
@@ -94,7 +94,10 @@ pub struct PictureView {
     pub thumb: Option<String>,
     pub swatch: Option<Swatch>,
     pub added_at: String,
-    pub url: String,
+    /// The file's name, for a picture of the user's own folders.
+    pub file: Option<String>,
+    /// Who put it on Wallhaven, if known.
+    pub uploader: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -138,7 +141,9 @@ pub struct InfoView {
     pub favourite: bool,
     /// `None` when they could not be fetched (offline).
     pub tags: Option<Vec<String>>,
-    pub url: String,
+    pub uploader: Option<String>,
+    /// Where its uploader says it comes from: an address, or a few words.
+    pub source: Option<String>,
 }
 
 /// What the palette asks the engine to do.
@@ -150,7 +155,8 @@ pub enum PaletteAction {
     Favourite { screen: String },
     Ban { screen: String, reason: String },
     Undo,
-    OpenWallhaven { id: String },
+    OpenPage { id: String },
+    OpenSource { id: String },
     BlockTag { tag_id: u32, name: String },
     DismissSuggestion { tag_id: u32 },
     DownloadNow,
@@ -425,7 +431,8 @@ pub fn palette_act(action: PaletteAction, inbox: State<'_, EngineInbox>) -> Resu
             undoable: true,
         },
         PaletteAction::Undo => Command::UndoBan,
-        PaletteAction::OpenWallhaven { id } => Command::OpenWallhaven { id },
+        PaletteAction::OpenPage { id } => Command::OpenPage { id },
+        PaletteAction::OpenSource { id } => Command::OpenSource { id },
         PaletteAction::BlockTag { tag_id, name } => Command::BlockTag { tag_id, name },
         PaletteAction::DismissSuggestion { tag_id } => Command::DismissSuggestion { tag_id },
         PaletteAction::DownloadNow => Command::DownloadNow,
@@ -433,7 +440,8 @@ pub fn palette_act(action: PaletteAction, inbox: State<'_, EngineInbox>) -> Resu
     inbox.0.send(command).map_err(|e| e.to_string())
 }
 
-/// The info card. The tags come from the library, or from Wallhaven the first time (and are kept).
+/// The info card. The tags and the credits come from the library, or from Wallhaven the first time
+/// (and are kept).
 #[tauri::command]
 pub async fn palette_info(id: String, paths: State<'_, LibraryPaths>) -> Result<InfoView, String> {
     let (db, images_dir) = (paths.db.clone(), paths.images_dir());
@@ -448,13 +456,18 @@ fn info(db: &std::path::Path, images_dir: &std::path::Path, id: &str) -> Result<
         .file(id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("{id} is not in the collection"))?;
-    let tags = match library.tags_of(id).map_err(|e| e.to_string())? {
-        Some(tags) => Some(tags),
-        None => fetch_tags(id, 0).and_then(|(names, ids)| {
-            library.set_tags(id, &names, &ids).ok()?;
-            library.tags_of(id).ok().flatten()
-        }),
-    };
+    let mut tags = library.tags_of(id).map_err(|e| e.to_string())?;
+    let mut credits = library.credits(id).map_err(|e| e.to_string())?;
+    if !record.is_local()
+        && (tags.is_none() || credits.is_none())
+        && let Some(details) = fetch_details(id, 0)
+    {
+        let _ = library.set_tags(id, &details.tag_names, &details.tag_ids);
+        let _ = library.set_credits(id, &details.credits);
+        tags = library.tags_of(id).ok().flatten();
+        credits = Some(details.credits);
+    }
+    let credits = credits.unwrap_or_default();
     let format = record
         .filename
         .rsplit_once('.')
@@ -469,25 +482,22 @@ fn info(db: &std::path::Path, images_dir: &std::path::Path, id: &str) -> Result<
         added_at: record.added_at,
         favourite: record.favourite,
         tags,
-        url: wallhaven_url(&record.id),
+        uploader: credits.uploader,
+        source: credits.source,
     })
 }
 
-/// A wallpaper's tags from Wallhaven, `(names, ids)`, with `retries` after the first try (none
-/// when someone is waiting for them).
-pub fn fetch_tags(id: &str, retries: u32) -> Option<(Vec<String>, Vec<u32>)> {
+/// A wallpaper's details from Wallhaven, with `retries` after the first try (none when someone is
+/// waiting for them).
+pub fn fetch_details(id: &str, retries: u32) -> Option<WallpaperInfo> {
     let mut client = WallhavenClient::new(ClientOptions {
         max_retries: retries,
         ..ClientOptions::default()
     });
-    match client.wallpaper(id) {
-        Ok(Some(info)) => Some((info.tag_names, info.tag_ids)),
-        Ok(None) => None,
-        Err(err) => {
-            tracing::warn!("Cannot fetch the tags of {id}: {err}");
-            None
-        }
-    }
+    client.wallpaper(id).unwrap_or_else(|err| {
+        tracing::warn!("Cannot fetch the details of {id}: {err}");
+        None
+    })
 }
 
 pub fn wallhaven_url(id: &str) -> String {

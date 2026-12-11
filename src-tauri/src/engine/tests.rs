@@ -19,6 +19,7 @@ struct World {
     /// Every change, `(screen, file name)` for each screen changed.
     applied: Vec<Vec<(String, String)>>,
     notified: Vec<String>,
+    opened: Vec<String>,
     views: Vec<PaletteView>,
     shortcut_taken: bool,
 }
@@ -71,7 +72,12 @@ impl Shell for Pretend {
             false => Ok(()),
         }
     }
-    fn open_url(&self, _url: &str) {}
+    fn open_url(&self, url: &str) {
+        self.world().opened.push(url.to_string());
+    }
+    fn open_file(&self, path: &Path) {
+        self.world().opened.push(path.display().to_string());
+    }
     fn set_paused(&self, _on: bool) {}
     fn set_favourite(&self, _on: bool) {}
     fn set_tooltip(&self, _text: &str) {}
@@ -86,6 +92,8 @@ struct Bench {
     engine: Engine,
     pretend: Pretend,
     images: PathBuf,
+    /// What the engine's threads send it.
+    inbox: Receiver<Command>,
 }
 
 fn monitor(id: &str, x: i32) -> Monitor {
@@ -140,7 +148,6 @@ fn bench(pictures: &[(&str, &str)]) -> Bench {
     let pretend = Pretend::default();
     pretend.world().monitors = vec![monitor("left", 0), monitor("right", 1920)];
     let (tx, rx) = channel();
-    std::mem::forget(rx); // the engine's messages to itself go nowhere, without failing
     let engine = Engine::new(
         Box::new(pretend.clone()),
         Box::new(pretend.clone()),
@@ -154,6 +161,7 @@ fn bench(pictures: &[(&str, &str)]) -> Bench {
         engine,
         pretend,
         images,
+        inbox: rx,
     }
 }
 
@@ -181,6 +189,14 @@ impl Bench {
 
     fn changes(&self) -> usize {
         self.pretend.world().applied.len()
+    }
+
+    /// Waits for the user's own folders to have been looked at.
+    fn scanned(&mut self) {
+        let wait = Duration::from_secs(20);
+        let done = self.inbox.recv_timeout(wait).expect("the scan ended");
+        assert!(matches!(done, Command::FoldersScanned(_)), "{done:?}");
+        self.engine.handle(done);
     }
 
     fn update(&mut self, patch: serde_json::Value) -> Result<AppSettings, Vec<&'static str>> {
@@ -439,4 +455,85 @@ fn every_change_is_published() {
     assert!(view.screens[0].picture.as_ref().unwrap().favourite);
     assert!(!view.busy);
     assert!(view.revision > 0);
+}
+
+/// `Photos`, with two pictures big enough for a wallpaper.
+fn photos(b: &Bench) -> PathBuf {
+    let folder = b.images.with_file_name("Photos");
+    std::fs::create_dir_all(&folder).unwrap();
+    for name in ["sea.png", "lake.png"] {
+        image::RgbImage::new(1920, 1080)
+            .save(folder.join(name))
+            .unwrap();
+    }
+    folder
+}
+
+#[test]
+fn the_users_own_folder_joins_the_rotation() {
+    let mut b = bench(&[]);
+    let folder = photos(&b);
+    b.update(json!({ "local_folders": [folder, folder] }))
+        .unwrap();
+    assert_eq!(b.engine.settings.local_folders.len(), 1);
+    b.scanned();
+
+    // Nothing was on screen: they show at once, and can be told from Wallhaven's.
+    let (left, right) = (b.on("left"), b.on("right"));
+    assert!(local::is_local(&left) && left != right);
+    let view = b.pretend.world().views.last().unwrap().clone();
+    let picture = view.screens[0].picture.clone().unwrap();
+    assert_eq!(picture.work, "Photos");
+    assert!(["sea.png", "lake.png"].contains(&picture.file.unwrap().as_str()));
+
+    // Its "page" is the file itself.
+    b.engine.handle(Command::OpenPage { id: left });
+    assert!(b.pretend.world().opened[0].ends_with(".png"));
+
+    // Taken off the list: gone from the collection, not from the disk.
+    b.update(json!({ "local_folders": [] })).unwrap();
+    b.scanned();
+    assert!(b.engine.library.file_ids().unwrap().is_empty());
+    assert!(folder.join("sea.png").is_file());
+}
+
+#[test]
+fn the_users_own_pictures_show_without_kabegamis_folder() {
+    let mut b = bench(&FOUR);
+    let folder = photos(&b);
+    b.update(json!({ "local_folders": [folder] })).unwrap();
+    b.scanned();
+    std::fs::rename(&b.images, b.images.with_file_name("unplugged")).unwrap();
+    b.engine.rotate();
+    assert!(local::is_local(&b.on("left")));
+
+    std::fs::remove_file(folder.join("sea.png")).unwrap();
+    std::fs::remove_file(folder.join("lake.png")).unwrap();
+    let changes = b.changes();
+    b.engine.rotate();
+    assert_eq!(b.changes(), changes, "nothing left to show");
+    b.scanned();
+    assert_eq!(b.engine.library.file_ids().unwrap().len(), 4);
+}
+
+#[test]
+fn kabegamis_own_folder_is_not_one_of_the_users() {
+    let mut b = bench(&FOUR);
+    let inside = b.images.join("sub");
+    let refused = b.update(json!({ "local_folders": [inside] }));
+    assert_eq!(refused.unwrap_err(), ["ownFolder"]);
+}
+
+#[test]
+fn only_web_pages_are_opened_as_sources() {
+    let mut b = bench(&FOUR);
+    for source in ["C:/Windows/System32/calc.exe", "javascript:alert(1)", "me"] {
+        let credits = kabegami_core::library::Credits {
+            uploader: None,
+            source: Some(source.into()),
+        };
+        b.engine.library.set_credits("a1", &credits).unwrap();
+        b.engine.handle(Command::OpenSource { id: "a1".into() });
+    }
+    assert!(b.pretend.world().opened.is_empty());
 }

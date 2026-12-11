@@ -134,6 +134,15 @@ impl Defaults {
     }
 }
 
+/// The minimum resolution a new user starts with: 1440p as soon as one screen shows it, so a
+/// 4K screen does not get stretched 1080p pictures. Asking for 4K would leave little choice.
+pub fn min_resolution(screens: &[(u32, u32)]) -> (u32, u32) {
+    let big = screens
+        .iter()
+        .any(|&(w, h)| w.max(h) >= 2560 && w.min(h) >= 1440);
+    if big { (2560, 1440) } else { (1920, 1080) }
+}
+
 /// A work followed by the user (an anime, a game, a theme), or the discovery entry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Work {
@@ -387,6 +396,8 @@ pub struct AppSettings {
     pub engine: EngineConfig,
     /// The wallpaper folder; `None` means the default one (`Pictures\Kabegami`).
     pub images_dir: Option<std::path::PathBuf>,
+    /// The user's own folders of pictures, shown along with the rest.
+    pub local_folders: Vec<std::path::PathBuf>,
     pub rotation: RotationSettings,
     pub downloads: DownloadSettings,
     pub shortcuts: ShortcutSettings,
@@ -406,6 +417,7 @@ impl Default for AppSettings {
                 ..EngineConfig::default()
             },
             images_dir: None,
+            local_folders: Vec::new(),
             rotation: RotationSettings::default(),
             downloads: DownloadSettings::default(),
             shortcuts: ShortcutSettings::default(),

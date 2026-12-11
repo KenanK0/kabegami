@@ -76,6 +76,11 @@ export function banReason(t: Messages, why: string | null): string {
   return t.banReasons[why] ?? why;
 }
 
+/** Whether the id is that of a picture of the user's own folders. */
+export function isLocal(id: string): boolean {
+  return /^local[0-9a-f]{32}$/.test(id);
+}
+
 /** Wallhaven's own small picture of a wallpaper, for ones not in the collection. */
 export function wallhavenThumb(id: string): string {
   return `https://th.wallhaven.cc/small/${id.slice(0, 2)}/${id}.jpg`;

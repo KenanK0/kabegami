@@ -12,8 +12,9 @@ slideshow, then add the palette and the polished interface.
 | 2 | Rust engine, same behaviour as the Python | ✅ Done |
 | 3 | Windows integration: Kabegami replaces the slideshow | ✅ Done |
 | 4 | Control palette (`Win+Ctrl+W`) | ✅ Done |
-| 5 | Interface | ⬜ Next |
-| 6 | Polish: installer, updater, CI | ⬜ |
+| 5 | Interface | ✅ Done |
+| 6 | Ready for other people: reliability, local folders | ✅ Done |
+| 7 | Polish: installer, updater, CI | ⬜ Next |
 
 Work happens on the `kabegami` branch, with one commit at the end of each step. Each step ends
 with the checks listed under it.
@@ -531,7 +532,36 @@ Known limits, left for later:
 
 ---
 
-## Step 6: polish
+## Step 6: ready for other people ✅
+
+Until now Kabegami ran on one PC, its author's. This step is about what goes wrong, or is missing,
+on anybody else's.
+
+**Nothing is lost, nothing fails silently**:
+- **An unplugged drive used to empty the library**, favourites included, and the next download
+  would then delete the files that had lost their heart. Now a wallpaper folder out of reach is
+  left as it is (the rotation waits, the user is told once), and a file that vanished then came
+  back gets its favourite, its date and its tags again (schema v5, `forgotten`).
+- **A damaged `settings.json`** is set aside, and the copy made at the last good start is used
+  (`settings.json.bak`); with no copy, the first run starts again.
+- **A missing blocklist** in `settings.json` is the strict one, not an empty one.
+- **A failure to start, or a crash**, is written to `logs\crash.log` and shown in a message box. A
+  release build has no console: it used to just vanish.
+- **A folder that cannot be written to** is refused, with a message, on the first run too.
+- **The engine is tested** (`src-tauri/src/engine/tests.rs`): what it asks of the app goes through
+  a trait (`src-tauri/src/shell.rs`), so it runs on a pretend desktop, with no window.
+
+**For any PC**:
+- **The user's own folders** (`kabegami-core/src/local.rs`): looked at on a thread at startup,
+  when they change in Settings, and every hour. A picture's id is `local` + the md5 of its path,
+  so it can be a favourite, banned, and in the history like any other. Pictures under 1280×720
+  are left out. Schema v6.
+- **Lighter automatic downloads**, **a higher minimum resolution for big screens**, and **credits**:
+  see [SPEC.md](SPEC.md).
+
+---
+
+## Step 7: polish
 
 - NSIS installer (`npm run tauri build`) and summary notifications.
 - The `updater` plugin, with a `tauri signer generate` key pair. The private key never goes in

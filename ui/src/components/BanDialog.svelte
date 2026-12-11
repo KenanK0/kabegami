@@ -2,6 +2,7 @@
   Asks why a wallpaper is banned (the same four reasons as the palette), then bans it.
 -->
 <script lang="ts">
+  import { isLocal } from "../lib/i18n/format";
   import { i18n } from "../lib/i18n/index.svelte";
 
   let { onban }: { onban: (id: string, reason: string) => void } = $props();
@@ -24,7 +25,7 @@
 <dialog bind:this={dialog} onclose={() => (target = null)} aria-labelledby="ban-title">
   {#if target}
     <h2 id="ban-title">{t.whyBan}</h2>
-    <p class="soft hint"><span class="work-name">{target.work}</span>. {t.banHint}</p>
+    <p class="soft hint"><span class="work-name">{target.work}</span>. {isLocal(target.id) ? t.banHintLocal : t.banHint}</p>
     <div class="reasons">
       {#each Object.keys(t.banReasons) as key (key)}
         <button class="button" onclick={() => choose(key)}>{t.banReasons[key]}</button>

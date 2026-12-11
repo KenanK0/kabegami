@@ -5,7 +5,7 @@
 <script lang="ts">
   import { app } from "../lib/app.svelte";
   import { i18n } from "../lib/i18n/index.svelte";
-  import { banReason, longDate, shortTime, wallhavenThumb } from "../lib/i18n/format";
+  import { banReason, isLocal, longDate, shortTime, wallhavenThumb } from "../lib/i18n/format";
   import { ipc, thumbUrl } from "../lib/ipc";
   import type { BanRecord, CollectionSummary, PictureItem, RoundView, WorkEntry } from "../lib/types";
   import PictureGrid from "../components/PictureGrid.svelte";
@@ -23,7 +23,8 @@
   let removeDialog = $state<HTMLDialogElement>();
 
   const followed = $derived(summary?.works.filter((w) => w.kind) ?? []);
-  const orphans = $derived(summary?.works.filter((w) => !w.kind) ?? []);
+  const folders = $derived(summary?.works.filter((w) => w.local) ?? []);
+  const orphans = $derived(summary?.works.filter((w) => !w.kind && !w.local) ?? []);
   const shelf = $derived(app.shelf);
   const work = $derived(
     shelf.kind === "work" ? (summary?.works.find((w) => w.name === shelf.name) ?? null) : null,
@@ -69,11 +70,24 @@
   }
 
   function workLine(w: WorkEntry) {
+    if (w.local) return t.ownFolderLine(w.wallpapers);
     if (!w.kind) return t.notFollowedLine(w.wallpapers);
     if (w.kind === "discovery") return t.discoveryLine(w.wallpapers);
     return t.workLine(w.wallpapers, w.cap, w.perRun);
   }
 </script>
+
+{#snippet others(entries: WorkEntry[])}
+  <ul class="list works">
+    {#each entries as w (w.name)}
+      <li>
+        <button class:current={shelf.kind === "work" && shelf.name === w.name} onclick={() => select(w.name)}>
+          <span class="work-name">{w.name}</span><span class="count">{w.wallpapers}</span>
+        </button>
+      </li>
+    {/each}
+  </ul>
+{/snippet}
 
 <div class="collection">
   <aside>
@@ -106,17 +120,13 @@
         </li>
       {/each}
     </ul>
+    {#if folders.length}
+      <p class="group soft">{t.ownFolders}</p>
+      {@render others(folders)}
+    {/if}
     {#if orphans.length}
       <p class="group soft">{t.notFollowed}</p>
-      <ul class="list works">
-        {#each orphans as w (w.name)}
-          <li>
-            <button class:current={shelf.kind === "work" && shelf.name === w.name} onclick={() => select(w.name)}>
-              <span class="work-name">{w.name}</span><span class="count">{w.wallpapers}</span>
-            </button>
-          </li>
-        {/each}
-      </ul>
+      {@render others(orphans)}
     {/if}
     <button class="add" class:current={shelf.kind === "add"} onclick={() => (app.shelf = { kind: "add" })}>
       + {t.addWork}
@@ -217,7 +227,11 @@
         <ul class="bans">
           {#each bans as b (b.id)}
             <li>
-              <img src={wallhavenThumb(b.id)} alt="" loading="lazy" />
+              {#if isLocal(b.id)}
+                <span class="gone"></span>
+              {:else}
+                <img src={wallhavenThumb(b.id)} alt="" loading="lazy" />
+              {/if}
               <div>
                 {#if b.work}<p class="work-name">{b.work}</p>{/if}
                 <p>{banReason(t, b.why)}</p>

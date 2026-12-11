@@ -49,6 +49,8 @@
         return m.noRatio;
       case "zeroRatio":
         return m.zeroRatio;
+      case "ownFolder":
+        return m.ownFolder;
       case "folderUnusable":
         return m.folderUnusable;
       case "shortcutTaken":
@@ -74,6 +76,17 @@
   function removeWord(word: string) {
     if (!settings) return;
     void apply("filters", { engine: { blocklist: settings.engine.blocklist.filter((w) => w !== word) } });
+  }
+
+  async function addFolder() {
+    const folder = await ipc.pickFolder();
+    if (!settings || !folder) return;
+    void apply("folders", { local_folders: [...settings.local_folders, folder] });
+  }
+
+  function removeFolder(folder: string) {
+    if (!settings) return;
+    void apply("folders", { local_folders: settings.local_folders.filter((f) => f !== folder) });
   }
 
   /** "Super+Ctrl+W" as keycaps, the way Windows names the keys. */
@@ -212,6 +225,23 @@
         </span>
       </div>
       {@render errors("downloads")}
+    </section>
+
+    <section>
+      <h2>{t.foldersGroup}</h2>
+      <p class="soft help block">{t.foldersHelp}</p>
+      {#if s.local_folders.length}
+        <ul class="folders">
+          {#each s.local_folders as folder (folder)}
+            <li>
+              <code>{folder}</code>
+              <button class="x" aria-label={t.foldersRemove(folder)} onclick={() => removeFolder(folder)}>×</button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      <button class="button start" onclick={addFolder}>{t.foldersAdd}</button>
+      {@render errors("folders")}
     </section>
 
     <section>
@@ -355,6 +385,19 @@
     padding: 2px 2px 2px 10px;
     border: 1px solid var(--line);
     border-radius: 999px;
+  }
+  .folders {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .folders li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .start {
+    justify-self: start;
   }
   .x {
     border: 0;

@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Env, FakeSource, Wall, anime, config, run, strings, try_run, work};
-use kabegami_core::fetch::{CancelFlag, FetchError};
+use kabegami_core::fetch::{CancelFlag, FetchError, Fetcher};
 use kabegami_core::settings::Kind;
 
 const OP: Option<&str> = Some("id:1394");
@@ -454,4 +454,60 @@ fn a_stopped_run_leaves_a_consistent_state() {
     api.cancel_on_download = None;
     run(&env, &cfg, &mut api);
     assert_eq!(env.on_disk().len(), 5);
+}
+
+#[test]
+fn a_light_run_only_freshens_the_works_that_are_full() {
+    let env = Env::new();
+    let full = work("Full", Kind::Anime, &[1], 5, 5);
+    let growing = work("Growing", Kind::Anime, &[2], 5, 10);
+    let cfg = config(vec![full, growing]);
+    let mut api = FakeSource::new();
+    for (tag, query) in [(1, "id:1"), (2, "id:2")] {
+        for i in 0..15 {
+            api.add(
+                &format!("t{tag}n{i}"),
+                Wall {
+                    query: Some(query),
+                    tag_ids: &[tag],
+                    favorites: 100 - i,
+                    ..Wall::default()
+                },
+            );
+        }
+    }
+    let mut lib = env.open(&["Full", "Growing"]);
+    let mut light = |lib: &mut _| -> Vec<u32> {
+        let mut fetcher = Fetcher::new(&cfg, &mut api, lib, CancelFlag::new()).light(true);
+        let reports = fetcher.run().unwrap();
+        reports.iter().map(|r| r.downloaded).collect()
+    };
+
+    assert_eq!(light(&mut lib), [5, 5], "nothing yet: as usual");
+    assert_eq!(light(&mut lib), [1, 5]);
+    assert_eq!(light(&mut lib), [1, 1]);
+    // Favourites leave room for others.
+    for id in lib.work_ids("Full").unwrap() {
+        lib.set_favourite(&id, true).unwrap();
+    }
+    assert_eq!(light(&mut lib), [5, 1]);
+}
+
+#[test]
+fn a_download_keeps_who_to_credit() {
+    let env = Env::new();
+    let cfg = config(vec![anime("One Piece", &[1394])]);
+    let mut api = FakeSource::new();
+    api.add(
+        "op",
+        Wall {
+            query: OP,
+            tag_ids: &[1394],
+            ..Wall::default()
+        },
+    );
+    let (_, lib) = run(&env, &cfg, &mut api);
+    let credits = lib.credits("op").unwrap().unwrap();
+    assert_eq!(credits.uploader.as_deref(), Some("by-op"));
+    assert_eq!(credits.source, None);
 }

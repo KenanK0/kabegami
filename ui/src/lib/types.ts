@@ -27,8 +27,10 @@ export type Kind = "anime" | "game" | "theme" | "discovery";
 
 export interface WorkEntry {
   name: string;
-  /** null: no longer followed, but its wallpapers are still there. */
+  /** null: one of the user's own folders, or no longer followed with wallpapers still there. */
   kind: Kind | null;
+  /** One of the user's own folders. */
+  local: boolean;
   tags: number[];
   perRun: number;
   cap: number;
@@ -50,6 +52,8 @@ export interface PictureItem {
   height: number | null;
   favourite: boolean;
   addedAt: string;
+  /** The file's name, for a picture of the user's own folders. */
+  file: string | null;
 }
 
 export interface RoundView {
@@ -71,7 +75,7 @@ export type CollectionAction =
   | { action: "ban"; id: string; reason: string | null }
   | { action: "unban"; id: string }
   | { action: "show"; id: string }
-  | { action: "open_wallhaven"; id: string }
+  | { action: "open_page"; id: string }
   | { action: "open_folder" }
   | { action: "remove_work"; name: string; keep_files: boolean }
   | { action: "pause" }
@@ -142,6 +146,7 @@ export interface Settings {
     works: Work[];
   };
   images_dir: string | null;
+  local_folders: string[];
   rotation: {
     interval_minutes: number;
     on_unlock: boolean;

@@ -41,10 +41,14 @@ behind `kabegami-desktop`'s `Desktop` trait.
   - **independent**;
   - **panorama**.
 
-  The ratios of every screen ever seen are added to the searches.
+  The ratios of every screen ever seen are added to the searches. On the first run, the minimum
+  resolution is 2560×1440 if a screen is that big or bigger, 1920×1080 otherwise.
 - **Downloads** run in the background, with a catch-up at startup:
   - daily during the first week, then every 3 days;
   - never in battery saver or on a metered connection;
+  - light on data: in automatic runs, a work that already has all its wallpapers only gets a fifth
+    of its usual new ones (about 1 GB a month for 30 works, instead of 5). "Download now" still
+    brings them all;
   - three modes: automatic, manual only, or automatic with a summary notification (the default).
 
   Every former `config.yaml` setting is editable in the UI, and there is a "Download now" button
@@ -75,13 +79,19 @@ Per-action shortcuts are optional. After 3 bans share a tag that is not blocked 
   refused, with the reason**.
 - **Starter packs** for new users: Anime, Video games, Nature, Space, Cities, Minimal.
 - **Check my collection again** after the rules change: Kabegami previews what would go, then
-  applies it once you confirm.
+  applies it once you confirm. (The engine does it; the interface has no button yet.)
 
 ## Sources
 
-v1 has Wallhaven plus local folders. Sources are pluggable. A source without tags is accepted only
-if its content is curated at the origin (Unsplash, Bing image of the day, NASA APOD), never a raw
-feed like Reddit.
+v1 has two:
+- **Wallhaven**, with the uploader and the source of each wallpaper shown on its info card. The
+  pictures belong to their authors.
+- **The user's own folders**: their pictures join the rotation, and can be favourites or banned,
+  but Kabegami never changes, moves or deletes a file there. Banning one only stops showing it.
+
+Sources are pluggable. A source without tags is accepted only if its content is curated at the
+origin (Bing image of the day, NASA APOD), never a raw feed like Reddit. Unsplash is ruled out: its
+API terms forbid wallpaper apps.
 
 ## Interface
 

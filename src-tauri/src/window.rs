@@ -12,7 +12,7 @@ use kabegami_core::fetch::CancelFlag;
 use kabegami_core::library::BanRecord;
 use kabegami_core::packs;
 use kabegami_core::preview::{PREVIEW_SIZE, PreviewItem, preview};
-use kabegami_core::settings::{AppSettings, Kind, SettingsError, Work};
+use kabegami_core::settings::{AppSettings, Kind, SettingsError, Work, min_resolution};
 use kabegami_core::tag_search::{self, TagHit};
 use kabegami_core::wallhaven::{ClientOptions, WallhavenClient};
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,7 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::engine::Command;
-use crate::palette::{EngineInbox, LibraryPaths, wallhaven_url};
+use crate::palette::{EngineInbox, LibraryPaths};
 use crate::paths::Paths;
 
 /// A tag search is asked again after a week: new tags appear on Wallhaven.
@@ -84,8 +84,11 @@ pub fn app_info(paths: State<'_, Paths>, library: State<'_, LibraryPaths>) -> Ap
 #[serde(rename_all = "camelCase")]
 pub struct WorkEntry {
     pub name: String,
-    /// `None` for a work no longer followed whose wallpapers are still there.
+    /// `None` for one of the user's own folders, and for a work no longer followed whose
+    /// wallpapers are still there.
     pub kind: Option<Kind>,
+    /// One of the user's own folders.
+    pub local: bool,
     pub tags: Vec<u32>,
     pub per_run: u32,
     pub cap: u32,
@@ -120,6 +123,7 @@ pub async fn collection_summary(
             .map(|w| WorkEntry {
                 name: w.name.clone(),
                 kind: Some(w.kind),
+                local: false,
                 tags: w.tags.clone(),
                 per_run: w.per_run,
                 cap: w.cap,
@@ -132,6 +136,7 @@ pub async fn collection_summary(
                 works.push(WorkEntry {
                     name: count.work.clone(),
                     kind: None,
+                    local: count.local,
                     tags: Vec::new(),
                     per_run: 0,
                     cap: 0,
@@ -159,6 +164,8 @@ pub struct PictureItem {
     pub height: Option<u32>,
     pub favourite: bool,
     pub added_at: String,
+    /// The file's name, for a picture of the user's own folders.
+    pub file: Option<String>,
 }
 
 /// The wallpapers of a work, or every favourite; the newest first.
@@ -177,6 +184,7 @@ pub async fn collection_pictures(
         Ok(records
             .into_iter()
             .map(|r| PictureItem {
+                file: r.is_local().then(|| r.name().to_string()),
                 id: r.id,
                 work: r.work,
                 width: r.size.map(|s| s.0),
@@ -245,7 +253,7 @@ pub enum CollectionAction {
     Ban { id: String, reason: Option<String> },
     Unban { id: String },
     Show { id: String },
-    OpenWallhaven { id: String },
+    OpenPage { id: String },
     OpenFolder,
     RemoveWork { name: String, keep_files: bool },
     Pause,
@@ -268,12 +276,7 @@ pub fn collection_act(
         CollectionAction::Ban { id, reason } => Command::BanPicture { id, why: reason },
         CollectionAction::Unban { id } => Command::Unban { id },
         CollectionAction::Show { id } => Command::ShowPicture { id },
-        CollectionAction::OpenWallhaven { id } => {
-            return app
-                .opener()
-                .open_url(wallhaven_url(&id), None::<&str>)
-                .map_err(text);
-        }
+        CollectionAction::OpenPage { id } => Command::OpenPage { id },
         CollectionAction::OpenFolder => {
             return app
                 .opener()
@@ -524,6 +527,7 @@ pub fn setup_packs() -> Vec<PackView> {
 pub async fn setup_finish(
     packs: Vec<String>,
     folder: Option<String>,
+    app: AppHandle,
     inbox: State<'_, EngineInbox>,
     paths: State<'_, Paths>,
 ) -> Result<AppSettings, Vec<Problem>> {
@@ -533,8 +537,18 @@ pub async fn setup_finish(
         .filter(|f| !f.trim().is_empty())
         .map(PathBuf::from)
         .filter(|f| *f != paths.default_images);
+    let screens: Vec<(u32, u32)> = app
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| (m.size().width, m.size().height))
+        .collect();
+    let (min_width, min_height) = min_resolution(&screens);
     let patch = serde_json::json!({
-        "engine": { "works": works },
+        "engine": {
+            "works": works,
+            "defaults": { "min_width": min_width, "min_height": min_height },
+        },
         "images_dir": images_dir,
         "setup_pending": false,
     });

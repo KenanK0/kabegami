@@ -13,8 +13,8 @@ mod collection;
 mod tests;
 mod view;
 
-use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -26,6 +26,7 @@ use crate::shell::Shell;
 use chrono::{DateTime, Utc};
 use kabegami_core::fetch::{CancelFlag, FetchEvent, Fetcher, WorkReport};
 use kabegami_core::library::{Library, utc_now_iso};
+use kabegami_core::local;
 use kabegami_core::rotation::{Assignment, Picture, Rotation, RotationState, Screen};
 use kabegami_core::schedule;
 use kabegami_core::settings::{AppSettings, DownloadMode};
@@ -33,11 +34,15 @@ use kabegami_core::suggest::Suggestion;
 use kabegami_core::wallhaven::{ClientOptions, WallhavenApi, WallhavenClient};
 use kabegami_desktop::{Desktop, DesktopError, SystemEvent};
 
+/// How many times to pick again when the files picked turn out to be gone.
+const PICK_ATTEMPTS: usize = 5;
 const ROTATION_STATE: &str = "rotation_state";
 /// Screens send several "changed" messages in a row; react once they settle.
 const SCREENS_SETTLE: Duration = Duration::from_secs(3);
 /// How often to look whether a download is due.
 const FETCH_CHECK: Duration = Duration::from_secs(15 * 60);
+/// How often to look for new pictures in the user's own folders.
+const FOLDER_SCAN: Duration = Duration::from_secs(60 * 60);
 /// How long Kabegami's transition between two wallpapers lasts.
 const TRANSITION: Duration = Duration::from_millis(1600);
 /// After unlocking, wait for the lock screen to fade away, so the transition is seen.
@@ -61,7 +66,12 @@ pub enum Command {
     UndoBan,
     /// The main screen's wallpaper page on Wallhaven (from the tray).
     Info,
-    OpenWallhaven {
+    /// A wallpaper's page on Wallhaven; one of the user's own opens in their viewer.
+    OpenPage {
+        id: String,
+    },
+    /// Where its uploader says the wallpaper comes from.
+    OpenSource {
         id: String,
     },
     BlockTag {
@@ -83,6 +93,8 @@ pub enum Command {
     System(SystemEvent),
     FetchProgress(FetchEvent),
     FetchDone(Result<Vec<WorkReport>, String>),
+    /// The user's own folders were looked at: whether anything changed there.
+    FoldersScanned(Result<bool, String>),
     // -- from the window --
     SetFavourite {
         id: String,
@@ -122,6 +134,11 @@ pub struct Engine {
     library: Library,
     /// The wallpaper folder is out of reach (an unplugged drive), and the user was told.
     folder_missing: bool,
+    next_scan: Instant,
+    /// The user's own folders are being looked at.
+    scanning: bool,
+    /// The folders changed meanwhile: look again.
+    scan_again: bool,
     rotation: Rotation,
     tx: Sender<Command>,
     /// The round on screen while stepping back with Previous; `None` means the latest.
@@ -175,6 +192,9 @@ impl Engine {
             images_dir,
             library,
             folder_missing: false,
+            next_scan: now,
+            scanning: false,
+            scan_again: false,
             rotation: Rotation::new(state),
             tx,
             position: None,
@@ -224,7 +244,7 @@ impl Engine {
     }
 
     fn next_wake(&self) -> Instant {
-        let mut wake = self.next_fetch_check;
+        let mut wake = self.next_fetch_check.min(self.next_scan);
         if !self.settings.rotation.paused && !self.locked {
             wake = wake.min(self.next_rotation);
         }
@@ -256,6 +276,9 @@ impl Engine {
             self.next_fetch_check = now + FETCH_CHECK;
             self.fetch_if_due();
         }
+        if now >= self.next_scan {
+            self.scan_folders();
+        }
     }
 
     fn handle(&mut self, command: Command) {
@@ -283,10 +306,11 @@ impl Engine {
             Command::UndoBan => self.undo_ban(),
             Command::Info => {
                 if let Some(id) = self.current_primary() {
-                    self.open_url(&wallhaven_url(&id));
+                    self.open_page(&id);
                 }
             }
-            Command::OpenWallhaven { id } => self.open_url(&wallhaven_url(&id)),
+            Command::OpenPage { id } => self.open_page(&id),
+            Command::OpenSource { id } => self.open_source(&id),
             Command::BlockTag { tag_id, name } => self.block_tag(tag_id, &name),
             Command::DismissSuggestion { tag_id } => self.dismiss_suggestion(tag_id),
             Command::BanTags { id, names, ids } => self.ban_tags(&id, &names, &ids),
@@ -309,6 +333,7 @@ impl Engine {
             Command::System(event) => self.on_system(event),
             Command::FetchProgress(event) => self.fetch_progress(event),
             Command::FetchDone(result) => self.fetch_done(result),
+            Command::FoldersScanned(result) => self.folders_scanned(result),
             Command::SetFavourite { id, on } => self.set_favourite(&id, on),
             Command::BanPicture { id, why } => self.ban_picture(&id, why),
             Command::Unban { id } => self.unban(&id),
@@ -320,8 +345,22 @@ impl Engine {
         }
     }
 
-    fn open_url(&self, url: &str) {
-        self.shell.open_url(url);
+    fn open_page(&self, id: &str) {
+        if local::is_local(id) {
+            if let Some(path) = self.path_of(id) {
+                self.shell.open_file(&path);
+            }
+        } else {
+            self.shell.open_url(&wallhaven_url(id));
+        }
+    }
+
+    fn open_source(&self, id: &str) {
+        let source = self.library.credits(id).ok().flatten();
+        // Anyone can write anything there: only web pages are opened.
+        if let Some(url) = source.and_then(|c| c.source).filter(|s| is_web_page(s)) {
+            self.shell.open_url(&url);
+        }
     }
 
     /// Changes the wallpapers, with the transition if it is on. The palette shows the change as
@@ -393,6 +432,65 @@ impl Engine {
             tracing::warn!("Cannot match the library to the folder: {err}");
         }
         self.revision += 1;
+    }
+
+    // -- the user's own folders ------------------------------------------------------------------
+
+    /// Looks for what changed in the user's own folders, on a thread: they can be big, or on a
+    /// slow drive.
+    fn scan_folders(&mut self) {
+        self.next_scan = Instant::now() + FOLDER_SCAN;
+        if self.scanning {
+            self.scan_again = true;
+            return;
+        }
+        let counts = self.library.work_counts().unwrap_or_default();
+        if self.settings.local_folders.is_empty() && !counts.iter().any(|c| c.local) {
+            return;
+        }
+        let taken: Vec<String> = counts
+            .into_iter()
+            .filter(|c| !c.local)
+            .map(|c| c.work)
+            .chain(self.settings.engine.work_names())
+            .collect();
+        let folders = local::named(&self.settings.local_folders, &taken);
+        let (db, images_dir, tx) = (
+            self.paths.db.clone(),
+            self.images_dir.clone(),
+            self.tx.clone(),
+        );
+        let spawned = std::thread::Builder::new()
+            .name("kabegami-folders".into())
+            .spawn(move || {
+                let result = Library::open_unreconciled(&db, &images_dir)
+                    .and_then(|mut library| library.sync_folders(&folders))
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(Command::FoldersScanned(result));
+            });
+        match spawned {
+            Ok(_) => self.scanning = true,
+            Err(err) => tracing::error!("Cannot look at the user's folders: {err}"),
+        }
+    }
+
+    fn folders_scanned(&mut self, result: Result<bool, String>) {
+        self.scanning = false;
+        match result {
+            Ok(true) => {
+                tracing::info!("The user's own folders changed");
+                self.changed();
+                // The first pictures of an empty collection show at once.
+                if self.current_picks().is_empty() && !self.locked {
+                    self.rotate();
+                }
+            }
+            Ok(false) => {}
+            Err(err) => tracing::warn!("Cannot look at the user's folders: {err}"),
+        }
+        if std::mem::take(&mut self.scan_again) {
+            self.scan_folders();
+        }
     }
 
     // -- rotation ------------------------------------------------------------------------------
@@ -491,11 +589,8 @@ impl Engine {
         path.is_file().then_some(path)
     }
 
-    /// Every wallpaper that may be shown: on disk, and not being banned.
+    /// Every wallpaper that may be shown: in a folder that can be reached, and not being banned.
     fn showable(&self) -> Option<Vec<Picture>> {
-        if !self.library.folder_available() {
-            return Some(Vec::new());
-        }
         let records = match self.library.files() {
             Ok(records) => records,
             Err(err) => {
@@ -503,9 +598,18 @@ impl Engine {
                 return None;
             }
         };
+        let mut reachable: HashMap<Option<String>, bool> = HashMap::new();
         Some(
             records
                 .into_iter()
+                .filter(|r| {
+                    *reachable
+                        .entry(r.folder.clone())
+                        .or_insert_with(|| match &r.folder {
+                            Some(folder) => Path::new(folder).is_dir(),
+                            None => self.library.folder_available(),
+                        })
+                })
                 .filter(|r| !self.is_being_banned(&r.id))
                 .map(|r| Picture {
                     id: r.id,
@@ -528,25 +632,32 @@ impl Engine {
         }
     }
 
-    /// The next wallpapers, all of them there. If one was deleted outside Kabegami, the library
-    /// is matched to the folder first.
+    /// The next wallpapers, all of them there. When some were deleted outside Kabegami, the
+    /// library catches up with the folders.
     fn pick(&mut self, screens: &[Screen]) -> Option<Assignment> {
-        for attempt in 0..2 {
-            let pictures = self.showable()?;
+        let mut missing: HashSet<String> = HashSet::new();
+        for attempt in 0..PICK_ATTEMPTS {
+            let mut pictures = self.showable()?;
+            pictures.retain(|p| !missing.contains(&p.id));
             let assignment = self
                 .rotation
                 .next(&pictures, screens, self.settings.rotation.mode)?;
-            let there = match &assignment {
-                Assignment::PerScreen(picks) => {
-                    picks.iter().all(|(_, id)| self.path_of(id).is_some())
-                }
-                Assignment::Span(id) => self.path_of(id).is_some(),
+            let ids: Vec<&String> = match &assignment {
+                Assignment::PerScreen(picks) => picks.iter().map(|(_, id)| id).collect(),
+                Assignment::Span(id) => vec![id],
             };
-            if there {
+            let before = missing.len();
+            for id in ids {
+                if self.path_of(id).is_none() {
+                    missing.insert(id.clone());
+                }
+            }
+            if missing.len() == before {
                 return Some(assignment);
             }
             if attempt == 0 {
                 self.match_folder();
+                self.scan_folders();
             }
         }
         None
@@ -797,6 +908,8 @@ impl Engine {
                         .on_event(move |event| {
                             let _ = events.send(Command::FetchProgress(event.clone()));
                         })
+                        // Nobody is waiting for the automatic ones.
+                        .light(!manual)
                         .run()
                         .map_err(|e| e.to_string());
                     tracing::info!("{} API calls", client.api_calls());
@@ -868,4 +981,8 @@ impl Engine {
         }
         self.publish();
     }
+}
+
+fn is_web_page(text: &str) -> bool {
+    text.starts_with("https://") || text.starts_with("http://")
 }

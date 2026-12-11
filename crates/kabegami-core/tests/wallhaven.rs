@@ -158,12 +158,16 @@ fn missing_wallpaper_returns_none() {
 #[test]
 fn wallpaper_tags_are_lowercased_with_ids() {
     let payload = serde_json::json!({"data": {"id": "abc", "path": "p", "favorites": 3,
+        "uploader": {"username": "someone", "group": "User"}, "source": " https://www.pixiv.net/artworks/1 ",
         "tags": [{"id": 1394, "name": "One Piece"}, {"id": 5, "name": "Ocean "}]}});
     let mut client = make_client(vec![json(200, payload)]);
     let info = client.wallpaper("abc").unwrap().unwrap();
     assert_eq!(info.tag_names, vec!["one piece", "ocean"]);
     assert_eq!(info.tag_ids, vec![1394, 5]);
     assert_eq!(info.favorites, 3);
+    assert_eq!(info.credits.uploader.as_deref(), Some("someone"));
+    let source = info.credits.source.as_deref();
+    assert_eq!(source, Some("https://www.pixiv.net/artworks/1"));
 }
 
 #[test]
