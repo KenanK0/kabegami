@@ -51,6 +51,20 @@ pub fn t(key: &str) -> &'static str {
             "Un téléchargement est déjà en cours.",
             "A download is already running.",
         ),
+        "folder_missing" => (
+            "Le dossier des fonds est introuvable :",
+            "The wallpaper folder is out of reach:",
+        ),
+        "settings_recovered" => (
+            "Le fichier de réglages était abîmé : Kabegami a repris les derniers réglages valides.",
+            "The settings file was damaged: Kabegami went back to the last good settings.",
+        ),
+        "cannot_start" => ("Kabegami n'a pas pu démarrer.", "Kabegami could not start."),
+        "crashed" => (
+            "Kabegami a rencontré une erreur et doit s'arrêter.",
+            "Kabegami ran into an error and has to stop.",
+        ),
+        "see_logs" => ("Les détails sont dans", "The details are in"),
         "fetch_failed" => ("Le téléchargement a échoué :", "The download failed:"),
         "nothing_new" => ("Rien de nouveau cette fois.", "Nothing new this time."),
         "imported" => (

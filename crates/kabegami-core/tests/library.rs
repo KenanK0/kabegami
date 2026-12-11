@@ -79,6 +79,66 @@ fn files_deleted_by_hand_are_forgotten() {
     );
 }
 
+/// The wallpaper folder is on a drive that gets unplugged.
+#[test]
+fn a_folder_out_of_reach_forgets_nothing() {
+    let env = Env::new();
+    let mut lib = env.open(&["One Piece"]);
+    lib.store("One Piece", "abc123", "png", b"data", "md5a")
+        .unwrap();
+    lib.set_favourite("abc123", true).unwrap();
+    drop(lib);
+    let aside = env.root.join("unplugged");
+    std::fs::rename(&env.images_dir, &aside).unwrap();
+
+    let away = env.open(&["One Piece"]);
+
+    assert_eq!(away.file_ids().unwrap(), set(&["abc123"]));
+    drop(away);
+
+    std::fs::rename(&aside, &env.images_dir).unwrap();
+    let back = env.open(&["One Piece"]);
+
+    assert!(back.file("abc123").unwrap().unwrap().favourite);
+}
+
+/// Same drive, but an empty folder of the same name was made in the meantime.
+#[test]
+fn files_that_come_back_are_favourites_again() {
+    let env = Env::new();
+    let mut lib = env.open(&["One Piece"]);
+    lib.store("One Piece", "abc123", "png", b"data", "md5a")
+        .unwrap();
+    lib.set_favourite("abc123", true).unwrap();
+    lib.set_added_at("abc123", "2026-01-01T00:00:00+00:00")
+        .unwrap();
+    lib.set_tags("abc123", &strings(&["one piece", "sea"]), &[1394, 7])
+        .unwrap();
+    drop(lib);
+    let file = env.images_dir.join("[One Piece] abc123.png");
+    let aside = env.root.join("aside.png");
+    std::fs::rename(&file, &aside).unwrap();
+    assert!(env.open(&["One Piece"]).file_ids().unwrap().is_empty());
+
+    std::fs::rename(&aside, &file).unwrap();
+    // Even if the work is no longer followed meanwhile.
+    let mut back = env.open(&[]);
+
+    let record = back.file("abc123").unwrap().unwrap();
+    assert!(record.favourite);
+    assert_eq!(record.added_at, "2026-01-01T00:00:00+00:00");
+    assert_eq!(
+        back.tags_of("abc123").unwrap(),
+        Some(strings(&["one piece", "sea"]))
+    );
+
+    // Deleting it on purpose is final: a copy put back by hand starts afresh.
+    back.delete("abc123").unwrap();
+    std::fs::write(&file, b"data").unwrap();
+    let again = env.open(&["One Piece"]);
+    assert!(!again.file("abc123").unwrap().unwrap().favourite);
+}
+
 #[test]
 fn enforce_cap_deletes_oldest_and_never_untracked_files() {
     let env = Env::new();

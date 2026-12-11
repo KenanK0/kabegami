@@ -49,6 +49,8 @@
         return m.noRatio;
       case "zeroRatio":
         return m.zeroRatio;
+      case "folderUnusable":
+        return m.folderUnusable;
       case "shortcutTaken":
         return m.shortcutTaken;
       case "zero":

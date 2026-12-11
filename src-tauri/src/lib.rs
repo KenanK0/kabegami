@@ -5,12 +5,14 @@
 //! closed, so the app stays light at rest. Launched with `--hidden` (at sign-in), it shows no
 //! window at all.
 
+mod crash;
 mod engine;
 mod first_run;
 mod i18n;
 mod palette;
 mod paths;
 mod protocol;
+mod shell;
 mod tray;
 mod window;
 
@@ -22,9 +24,9 @@ use kabegami_desktop::Watcher;
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-use tauri_plugin_notification::NotificationExt;
 
 use crate::paths::Paths;
+use crate::shell::AppShell;
 
 struct Args {
     hidden: bool,
@@ -105,9 +107,9 @@ struct Running {
 
 fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let args = args();
-    let paths = Paths::new(app);
-    std::fs::create_dir_all(&paths.logs)?;
+    let paths = app.state::<Paths>().inner().clone();
     let log_guard = init_logging(&paths);
+    crash::install(&paths.logs);
     tracing::info!(
         "Kabegami {} starting{}",
         env!("CARGO_PKG_VERSION"),
@@ -145,19 +147,31 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         thumbs: paths.thumbs.clone(),
         images_dir: std::sync::Mutex::new(first_run::images_dir(&startup.settings, &paths)),
     });
-    app.manage(paths.clone());
     app.manage(window::PreviewRun::default());
-    let engine = Engine::new(
-        app.clone(),
+    let shell = AppShell {
+        app: app.clone(),
         tray,
         hub,
+    };
+    let engine = Engine::new(
+        Box::new(shell),
+        kabegami_desktop::platform(),
         paths.clone(),
         startup.settings,
         tx.clone(),
     )?;
     std::thread::Builder::new()
         .name("kabegami-engine".into())
-        .spawn(move || engine.run(rx))?;
+        .spawn({
+            let logs = paths.logs.clone();
+            move || {
+                let run = std::panic::AssertUnwindSafe(|| engine.run(rx));
+                if std::panic::catch_unwind(run).is_err() {
+                    // Without its engine, Kabegami would stay in the tray doing nothing.
+                    crash::fatal(&logs, i18n::t("crashed"));
+                }
+            }
+        })?;
 
     let events = tx.clone();
     let watcher = kabegami_desktop::platform()
@@ -181,22 +195,15 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             i18n::t("shortcut_taken"),
             shortcut.replace("Super", "Win")
         );
-        let _ = app
-            .notification()
-            .builder()
-            .title("Kabegami")
-            .body(body)
-            .show();
+        shell::notify(app, &body);
+    }
+    if startup.recovered {
+        shell::notify(app, i18n::t("settings_recovered"));
     }
 
     if let Some((files, works)) = startup.imported {
         let body = format!("{files} {}", i18n::t("imported"));
-        let _ = app
-            .notification()
-            .builder()
-            .title("Kabegami")
-            .body(body)
-            .show();
+        shell::notify(app, &body);
         tracing::info!("Imported {files} files of {works} works");
     }
     if !args.hidden {
@@ -251,7 +258,18 @@ pub fn run() {
             window::setup_packs,
             window::setup_finish,
         ])
-        .setup(|app| setup(app.handle()))
+        .setup(|app| {
+            i18n::set(None);
+            let paths = Paths::new(app.handle())?;
+            app.manage(paths.clone());
+            if let Err(err) = std::fs::create_dir_all(&paths.logs)
+                .map_err(Into::into)
+                .and_then(|()| setup(app.handle()))
+            {
+                crash::fatal(&paths.logs, &format!("{}\n{err}", i18n::t("cannot_start")));
+            }
+            Ok(())
+        })
         .build(tauri::generate_context!())
         .expect("error while starting Kabegami");
 

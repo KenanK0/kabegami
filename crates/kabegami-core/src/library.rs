@@ -19,7 +19,7 @@ pub const DB_FILENAME: &str = "library.db";
 /// After this many failed downloads of the same wallpaper (over several runs), give up on it.
 pub const MAX_DOWNLOAD_FAILURES: u32 = 3;
 
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 
 /// Step 3: favourites, remembered screens, what was shown where, and small app values.
 const SCHEMA_V2: &str = "
@@ -75,6 +75,19 @@ CREATE TABLE tag_searches (
     query TEXT PRIMARY KEY,  -- lowercased and trimmed
     hits  TEXT NOT NULL,     -- JSON list of tag_search::TagHit
     at    TEXT NOT NULL
+) WITHOUT ROWID;
+";
+
+/// What is known of the files that vanished from the folder (an unplugged drive, a file moved
+/// by hand), so a favourite is still one if its file comes back.
+const SCHEMA_V5: &str = "
+CREATE TABLE forgotten (
+    id        TEXT PRIMARY KEY,
+    work      TEXT NOT NULL,
+    filename  TEXT NOT NULL,
+    added_at  TEXT NOT NULL,
+    favourite INTEGER NOT NULL,
+    tag_ids   TEXT              -- JSON array; NULL when the tags were never fetched
 ) WITHOUT ROWID;
 ";
 
@@ -328,8 +341,17 @@ impl Library {
     /// deleted by hand are dropped (their ids stay "seen"), and files named like Kabegami's own
     /// for one of `work_names` are adopted. A database that cannot be read is moved aside as
     /// `library.db.corrupt-<time>` and rebuilt from the folder.
+    ///
+    /// The folder is made if nothing is recorded yet. Otherwise a missing folder is out of reach
+    /// (an unplugged drive), not empty: see [`Library::folder_available`].
     pub fn open(db_path: &Path, images_dir: &Path, work_names: &[String]) -> Result<Self> {
         let mut library = Self::open_unreconciled(db_path, images_dir)?;
+        if !library.folder_available()
+            && library.file_ids()?.is_empty()
+            && let Err(err) = std::fs::create_dir_all(images_dir)
+        {
+            tracing::warn!("Cannot make the folder {}: {err}", images_dir.display());
+        }
         library.reconcile(work_names)?;
         Ok(library)
     }
@@ -378,6 +400,11 @@ impl Library {
 
     pub fn images_dir(&self) -> &Path {
         &self.images_dir
+    }
+
+    /// Whether the wallpaper folder can be reached now.
+    pub fn folder_available(&self) -> bool {
+        self.images_dir.is_dir()
     }
 
     // -- queries -------------------------------------------------------------------------------
@@ -571,6 +598,7 @@ impl Library {
             [work, id],
         )?;
         tx.execute("DELETE FROM download_failures WHERE id = ?1", [id])?;
+        tx.execute("DELETE FROM forgotten WHERE id = ?1", [id])?;
         tx.commit()?;
         Ok(())
     }
@@ -624,6 +652,8 @@ impl Library {
 
     /// Deletes the file and forgets it; the id stays seen. Returns the file name, if it was known.
     pub fn delete(&mut self, id: &str) -> Result<Option<String>> {
+        self.conn
+            .execute("DELETE FROM forgotten WHERE id = ?1", [id])?;
         let Some(record) = self.file(id)? else {
             return Ok(None);
         };
@@ -1047,18 +1077,36 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Forgets files that vanished from the folder, and adopts Kabegami-named files of known works
-    /// that the database does not know (e.g. after rebuilding it).
-    pub(crate) fn reconcile(&mut self, work_names: &[String]) -> Result<Reconciled> {
+    /// Forgets files that vanished from the folder, and adopts Kabegami-named files the database
+    /// does not know: those of known works (e.g. after rebuilding it), and those that vanished
+    /// and came back, which get back what was known of them. Does nothing while the folder is out
+    /// of reach.
+    pub fn reconcile(&mut self, work_names: &[String]) -> Result<Reconciled> {
+        if !self.folder_available() {
+            tracing::warn!(
+                "The wallpaper folder {} is out of reach",
+                self.images_dir.display()
+            );
+            return Ok(Reconciled::default());
+        }
         let records = self.files()?;
         let gone: Vec<&FileRecord> = records
             .iter()
             .filter(|r| !self.images_dir.join(&r.filename).is_file())
             .collect();
+        let tx = self.conn.transaction()?;
         for record in &gone {
-            self.conn
-                .execute("DELETE FROM images WHERE id = ?1", [&record.id])?;
+            tx.execute(
+                "INSERT OR REPLACE INTO forgotten (id, work, filename, added_at, favourite, tag_ids)
+                 SELECT id, work, filename, added_at, favourite, CASE WHEN tagged THEN
+                     (SELECT json_group_array(tag_id) FROM image_tags WHERE image_id = images.id)
+                 END
+                 FROM images WHERE id = ?1",
+                [&record.id],
+            )?;
+            tx.execute("DELETE FROM images WHERE id = ?1", [&record.id])?;
         }
+        tx.commit()?;
         if !gone.is_empty() {
             tracing::info!(
                 "{} tracked file(s) were deleted outside Kabegami; forgetting them",
@@ -1066,18 +1114,12 @@ impl Library {
             );
         }
 
-        let forgotten = gone.len();
-        if !self.images_dir.is_dir() {
-            return Ok(Reconciled {
-                forgotten,
-                adopted: 0,
-            });
-        }
         let by_prefix: HashMap<String, &String> = work_names
             .iter()
             .map(|n| (sanitize_for_windows(n), n))
             .collect();
         let tracked: HashSet<&str> = records.iter().map(|r| r.filename.as_str()).collect();
+        let known = self.forgotten()?;
         let mut names: Vec<String> = std::fs::read_dir(&self.images_dir)?
             .filter_map(|e| e.ok())
             .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
@@ -1093,27 +1135,83 @@ impl Library {
             let Some((prefix, id, _)) = parse_filename(&name) else {
                 continue;
             };
-            let Some(work) = by_prefix.get(&prefix) else {
+            let returning = known.get(&name);
+            let Some(work) = returning
+                .map(|f| &f.work)
+                .or_else(|| by_prefix.get(&prefix).copied())
+            else {
                 continue;
             };
-            if self.has(&id)? {
+            if self.has(&id)? || self.rejection(&id)?.is_some_and(|r| r.is_ban()) {
                 continue;
             }
             let path = self.images_dir.join(&name);
-            self.add(
-                work,
-                &id,
-                &name,
-                Some(&md5_file(&path)?),
-                Some(&mtime_iso(&path)?),
-            )?;
+            let added_at = match returning {
+                Some(f) => f.added_at.clone(),
+                None => mtime_iso(&path)?,
+            };
+            self.add(work, &id, &name, Some(&md5_file(&path)?), Some(&added_at))?;
+            if let Some(f) = returning {
+                self.restore(f)?;
+            }
             adopted += 1;
         }
         if adopted > 0 {
             tracing::info!("Adopted {adopted} untracked file(s) named like Kabegami's own");
         }
-        Ok(Reconciled { forgotten, adopted })
+        Ok(Reconciled {
+            forgotten: gone.len(),
+            adopted,
+        })
     }
+
+    /// The files that vanished, by file name.
+    fn forgotten(&self) -> Result<HashMap<String, Forgotten>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, work, filename, added_at, favourite, tag_ids FROM forgotten")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get(2)?,
+                Forgotten {
+                    id: r.get(0)?,
+                    work: r.get(1)?,
+                    added_at: r.get(3)?,
+                    favourite: r.get(4)?,
+                    tag_ids: r.get(5)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Gives a file that came back what was known of it.
+    fn restore(&mut self, known: &Forgotten) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE images SET favourite = ?2, tagged = ?3 WHERE id = ?1",
+            params![known.id, known.favourite, known.tag_ids.is_some()],
+        )?;
+        if let Some(tags) = &known.tag_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO image_tags (image_id, tag_id)
+                 SELECT ?1, value FROM json_each(?2)",
+                params![known.id, tags],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+/// What is kept of a file that vanished from the folder.
+struct Forgotten {
+    id: String,
+    work: String,
+    added_at: String,
+    favourite: bool,
+    /// JSON array.
+    tag_ids: Option<String>,
 }
 
 fn file_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileRecord> {
@@ -1223,6 +1321,9 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     }
     if version < 4 {
         tx.execute_batch(SCHEMA_V4)?;
+    }
+    if version < 5 {
+        tx.execute_batch(SCHEMA_V5)?;
     }
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
     tx.commit()?;

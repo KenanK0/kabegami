@@ -180,13 +180,18 @@ pub const STRICT_BLOCKLIST: [&str; 25] = [
     "wet clothing",
 ];
 
+pub fn strict_blocklist() -> Vec<String> {
+    STRICT_BLOCKLIST.map(String::from).to_vec()
+}
+
 /// Everything the fetcher needs to know.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct EngineConfig {
     #[serde(default)]
     pub defaults: Defaults,
-    /// A wallpaper is refused if one of its tags contains one of these as a whole word.
-    #[serde(default)]
+    /// A wallpaper is refused if one of its tags contains one of these as a whole word. Missing
+    /// from the file, it is the strict one: only the user can empty it.
+    #[serde(default = "strict_blocklist")]
     pub blocklist: Vec<String>,
     /// In the user's order; the discovery entry is always processed last whatever its position.
     #[serde(default)]
@@ -397,7 +402,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             engine: EngineConfig {
-                blocklist: STRICT_BLOCKLIST.map(String::from).to_vec(),
+                blocklist: strict_blocklist(),
                 ..EngineConfig::default()
             },
             images_dir: None,
@@ -436,6 +441,13 @@ pub enum SettingsFileError {
     Json(std::path::PathBuf, serde_json::Error),
 }
 
+/// `settings.json` → `settings.json<suffix>`.
+fn sibling(path: &std::path::Path, suffix: &str) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
 impl AppSettings {
     /// `Ok(None)` when the file does not exist yet (first launch).
     pub fn load(path: &std::path::Path) -> Result<Option<Self>, SettingsFileError> {
@@ -449,13 +461,44 @@ impl AppSettings {
             .map_err(|e| SettingsFileError::Json(path.to_path_buf(), e))
     }
 
+    /// [`AppSettings::load`] that never gives up on a damaged file: it is set aside as
+    /// `<name>.corrupt-<time>`, and the copy made at the last good start is used, or else the
+    /// defaults (then the first run starts again). The `bool` says whether that happened.
+    pub fn load_or_recover(
+        path: &std::path::Path,
+    ) -> Result<Option<(Self, bool)>, SettingsFileError> {
+        let copy = sibling(path, ".bak");
+        match Self::load(path) {
+            Ok(None) => Ok(None),
+            Ok(Some(settings)) => {
+                if let Err(err) = std::fs::copy(path, &copy) {
+                    tracing::warn!("Cannot copy the settings: {err}");
+                }
+                Ok(Some((settings, false)))
+            }
+            Err(SettingsFileError::Io(path, err)) => Err(SettingsFileError::Io(path, err)),
+            Err(err @ SettingsFileError::Json(..)) => {
+                let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+                let aside = sibling(path, &format!(".corrupt-{stamp}"));
+                tracing::error!("{err}; set aside as {}", aside.display());
+                let io = |e| SettingsFileError::Io(path.to_path_buf(), e);
+                std::fs::rename(path, &aside).map_err(io)?;
+                let settings = Self::load(&copy).ok().flatten().unwrap_or(Self {
+                    setup_pending: true,
+                    ..Self::default()
+                });
+                settings.save(path).map_err(io)?;
+                Ok(Some((settings, true)))
+            }
+        }
+    }
+
     /// Writes through a temporary file, so a crash never leaves half a file.
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(".tmp");
+        let tmp = sibling(path, ".tmp");
         std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
         std::fs::rename(&tmp, path)
     }

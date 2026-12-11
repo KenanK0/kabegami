@@ -206,6 +206,7 @@ export const en: Messages = {
     zeroRatio: "A shape cannot have a zero side.",
     zeroInterval: "At least one minute.",
     shortcutTaken: "Another app already uses this shortcut, or it is not valid.",
+    folderUnusable: "Kabegami cannot write in this folder. Choose another one.",
     other: (message) => `Setting refused: ${message}`,
   },
 
@@ -220,6 +221,7 @@ export const en: Messages = {
   chooseFolder: "Choose another folder",
   start: "Start",
   starting: "Kabegami is getting your collection ready…",
+  startFailed: "Kabegami could not start the collection. Try again.",
   laterNote: "You can add or remove works at any time, in the Collection.",
   back: "Back",
   continue: "Continue",

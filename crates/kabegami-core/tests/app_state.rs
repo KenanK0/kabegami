@@ -128,3 +128,49 @@ fn settings_survive_a_round_trip_and_fill_in_missing_fields() {
     assert!(partial.start_with_system);
     assert_eq!(partial.validate(), vec![SettingsError::ZeroInterval]);
 }
+
+#[test]
+fn damaged_settings_come_back_from_the_last_good_start() {
+    let env = Env::new();
+    let path = env.root.join("settings.json");
+    assert!(AppSettings::load_or_recover(&path).unwrap().is_none());
+
+    let mut settings = AppSettings::default();
+    settings.rotation.interval_minutes = 7;
+    settings.save(&path).unwrap();
+    let (loaded, recovered) = AppSettings::load_or_recover(&path).unwrap().unwrap();
+    assert_eq!((loaded, recovered), (settings.clone(), false));
+
+    std::fs::write(&path, b"{ half a fi").unwrap();
+    let (loaded, recovered) = AppSettings::load_or_recover(&path).unwrap().unwrap();
+    assert_eq!((loaded, recovered), (settings.clone(), true));
+    // Saved again, with the damaged file kept aside.
+    assert_eq!(AppSettings::load(&path).unwrap(), Some(settings));
+    assert!(
+        common::list_dir(&env.root)
+            .iter()
+            .any(|n| n.starts_with("settings.json.corrupt-"))
+    );
+}
+
+#[test]
+fn damaged_settings_without_a_copy_start_the_first_run_again() {
+    let env = Env::new();
+    let path = env.root.join("settings.json");
+    std::fs::write(&path, b"").unwrap();
+    let (loaded, recovered) = AppSettings::load_or_recover(&path).unwrap().unwrap();
+    assert!(recovered && loaded.setup_pending);
+}
+
+#[test]
+fn the_filter_is_strict_unless_the_user_empties_it() {
+    let env = Env::new();
+    let path = env.root.join("settings.json");
+    std::fs::write(&path, r#"{"engine": {"works": []}}"#).unwrap();
+    let settings = AppSettings::load(&path).unwrap().unwrap();
+    assert!(settings.engine.blocklist.contains(&"bikini".to_string()));
+
+    std::fs::write(&path, r#"{"engine": {"blocklist": []}}"#).unwrap();
+    let settings = AppSettings::load(&path).unwrap().unwrap();
+    assert!(settings.engine.blocklist.is_empty());
+}

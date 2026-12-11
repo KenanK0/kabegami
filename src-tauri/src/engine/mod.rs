@@ -9,6 +9,8 @@
 
 mod bans;
 mod collection;
+#[cfg(test)]
+mod tests;
 mod view;
 
 use std::collections::{HashMap, VecDeque};
@@ -16,6 +18,11 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
+use crate::first_run::{INSTALLED_AT, LAST_FETCH_AT, images_dir};
+use crate::i18n::{new_wallpapers, t};
+use crate::palette::{PaletteView, wallhaven_url};
+use crate::paths::Paths;
+use crate::shell::Shell;
 use chrono::{DateTime, Utc};
 use kabegami_core::fetch::{CancelFlag, FetchEvent, Fetcher, WorkReport};
 use kabegami_core::library::{Library, utc_now_iso};
@@ -25,15 +32,6 @@ use kabegami_core::settings::{AppSettings, DownloadMode};
 use kabegami_core::suggest::Suggestion;
 use kabegami_core::wallhaven::{ClientOptions, WallhavenApi, WallhavenClient};
 use kabegami_desktop::{Desktop, DesktopError, SystemEvent};
-use tauri::AppHandle;
-use tauri_plugin_notification::NotificationExt;
-use tauri_plugin_opener::OpenerExt;
-
-use crate::first_run::{INSTALLED_AT, LAST_FETCH_AT, images_dir};
-use crate::i18n::{new_wallpapers, t};
-use crate::palette::{Hub, wallhaven_url};
-use crate::paths::Paths;
-use crate::tray::TrayHandles;
 
 const ROTATION_STATE: &str = "rotation_state";
 /// Screens send several "changed" messages in a row; react once they settle.
@@ -116,14 +114,14 @@ pub enum Command {
 }
 
 pub struct Engine {
-    app: AppHandle,
-    tray: TrayHandles,
-    hub: Hub,
+    shell: Box<dyn Shell>,
+    desktop: Box<dyn Desktop>,
     paths: Paths,
     settings: AppSettings,
     images_dir: PathBuf,
-    desktop: Box<dyn Desktop>,
     library: Library,
+    /// The wallpaper folder is out of reach (an unplugged drive), and the user was told.
+    folder_missing: bool,
     rotation: Rotation,
     tx: Sender<Command>,
     /// The round on screen while stepping back with Previous; `None` means the latest.
@@ -148,20 +146,19 @@ pub struct Engine {
     progress: crate::palette::FetchView,
     /// Goes up whenever the collection changes.
     revision: u64,
+    /// The last view published.
+    view: PaletteView,
 }
 
 impl Engine {
     pub fn new(
-        app: AppHandle,
-        tray: TrayHandles,
-        hub: Hub,
+        shell: Box<dyn Shell>,
+        desktop: Box<dyn Desktop>,
         paths: Paths,
         settings: AppSettings,
         tx: Sender<Command>,
     ) -> Result<Self, String> {
         let images_dir = images_dir(&settings, &paths);
-        std::fs::create_dir_all(&images_dir)
-            .map_err(|e| format!("{}: {e}", images_dir.display()))?;
         let library = Library::open(&paths.db, &images_dir, &settings.engine.work_names())
             .map_err(|e| e.to_string())?;
         let state: RotationState = library
@@ -172,13 +169,12 @@ impl Engine {
             .unwrap_or_default();
         let now = Instant::now();
         Ok(Self {
-            app,
-            tray,
-            hub,
+            shell,
+            desktop,
             paths,
             images_dir,
-            desktop: kabegami_desktop::platform(),
             library,
+            folder_missing: false,
             rotation: Rotation::new(state),
             tx,
             position: None,
@@ -194,12 +190,13 @@ impl Engine {
             thumb_urls: HashMap::new(),
             progress: Default::default(),
             revision: 0,
+            view: PaletteView::default(),
             settings,
         })
     }
 
     pub fn run(mut self, rx: Receiver<Command>) {
-        self.tray.set_paused(self.settings.rotation.paused);
+        self.shell.set_paused(self.settings.rotation.paused);
         self.update_suggestion();
         let mut backlog: VecDeque<Command> = VecDeque::new();
         loop {
@@ -295,7 +292,7 @@ impl Engine {
             Command::BanTags { id, names, ids } => self.ban_tags(&id, &names, &ids),
             Command::TogglePause => {
                 self.settings.rotation.paused = !self.settings.rotation.paused;
-                self.tray.set_paused(self.settings.rotation.paused);
+                self.shell.set_paused(self.settings.rotation.paused);
                 self.save_settings();
                 self.next_rotation = Instant::now() + self.interval();
                 self.publish();
@@ -324,9 +321,7 @@ impl Engine {
     }
 
     fn open_url(&self, url: &str) {
-        if let Err(err) = self.app.opener().open_url(url, None::<&str>) {
-            tracing::warn!("Cannot open the browser: {err}");
-        }
+        self.shell.open_url(url);
     }
 
     /// Changes the wallpapers, with the transition if it is on. The palette shows the change as
@@ -367,16 +362,37 @@ impl Engine {
     }
 
     fn notify(&self, body: &str) {
-        if let Err(err) = self
-            .app
-            .notification()
-            .builder()
-            .title("Kabegami")
-            .body(body)
-            .show()
-        {
-            tracing::warn!("Cannot show a notification: {err}");
+        self.shell.notify(body);
+    }
+
+    // -- the wallpaper folder --------------------------------------------------------------------
+
+    /// Whether the wallpaper folder can be reached. Tells the user once when it cannot (an
+    /// unplugged drive), and catches up when it comes back.
+    fn folder_ready(&mut self) -> bool {
+        let ready = self.library.folder_available();
+        if ready && self.folder_missing {
+            tracing::info!("The wallpaper folder is back");
+            self.match_folder();
+        } else if !ready && !self.folder_missing {
+            tracing::warn!("{} is out of reach", self.images_dir.display());
+            self.notify(&format!(
+                "{} {}",
+                t("folder_missing"),
+                self.images_dir.display()
+            ));
         }
+        self.folder_missing = !ready;
+        ready
+    }
+
+    /// Files were deleted or came back while Kabegami was running.
+    fn match_folder(&mut self) {
+        let works = self.settings.engine.work_names();
+        if let Err(err) = self.library.reconcile(&works) {
+            tracing::warn!("Cannot match the library to the folder: {err}");
+        }
+        self.revision += 1;
     }
 
     // -- rotation ------------------------------------------------------------------------------
@@ -477,6 +493,9 @@ impl Engine {
 
     /// Every wallpaper that may be shown: on disk, and not being banned.
     fn showable(&self) -> Option<Vec<Picture>> {
+        if !self.library.folder_available() {
+            return Some(Vec::new());
+        }
         let records = match self.library.files() {
             Ok(records) => records,
             Err(err) => {
@@ -509,6 +528,30 @@ impl Engine {
         }
     }
 
+    /// The next wallpapers, all of them there. If one was deleted outside Kabegami, the library
+    /// is matched to the folder first.
+    fn pick(&mut self, screens: &[Screen]) -> Option<Assignment> {
+        for attempt in 0..2 {
+            let pictures = self.showable()?;
+            let assignment = self
+                .rotation
+                .next(&pictures, screens, self.settings.rotation.mode)?;
+            let there = match &assignment {
+                Assignment::PerScreen(picks) => {
+                    picks.iter().all(|(_, id)| self.path_of(id).is_some())
+                }
+                Assignment::Span(id) => self.path_of(id).is_some(),
+            };
+            if there {
+                return Some(assignment);
+            }
+            if attempt == 0 {
+                self.match_folder();
+            }
+        }
+        None
+    }
+
     /// Picks and applies the next wallpapers.
     fn rotate(&mut self) {
         self.next_rotation = Instant::now() + self.interval();
@@ -528,9 +571,7 @@ impl Engine {
         if let Err(err) = self.library.remember_screens(&sizes) {
             tracing::warn!("Cannot remember the screens: {err}");
         }
-        let Some(pictures) = self.showable() else {
-            return;
-        };
+        self.folder_ready();
         let screens: Vec<Screen> = monitors
             .iter()
             .map(|m| Screen {
@@ -541,10 +582,7 @@ impl Engine {
                 height: m.height,
             })
             .collect();
-        let Some(assignment) = self
-            .rotation
-            .next(&pictures, &screens, self.settings.rotation.mode)
-        else {
+        let Some(assignment) = self.pick(&screens) else {
             tracing::info!("Nothing to show yet");
             self.publish();
             return;
@@ -599,13 +637,13 @@ impl Engine {
                 works.push(record.work);
             }
         }
-        self.tray
+        self.shell
             .set_tooltip(&format!("Kabegami · {}", works.join(" · ")));
         let favourite = self
             .current_primary()
             .and_then(|id| self.library.file(&id).ok().flatten())
             .is_some_and(|r| r.favourite);
-        self.tray.set_favourite(favourite);
+        self.shell.set_favourite(favourite);
         let ids: Vec<&str> = picks.iter().map(|(_, id)| id.as_str()).collect();
         tracing::info!("Wallpaper: {}", ids.join(", "));
         self.publish();
@@ -645,7 +683,7 @@ impl Engine {
             Ok(_) => {
                 tracing::info!("Favourite {id}: {favourite}");
                 if self.current_primary().as_deref() == Some(id.as_str()) {
-                    self.tray.set_favourite(favourite);
+                    self.shell.set_favourite(favourite);
                 }
                 // The palette shows it; from the tray, a notification does.
                 if screen.is_none() {
@@ -712,6 +750,10 @@ impl Engine {
             }
             return;
         }
+        // The folder's absence is told by `folder_ready`.
+        if !self.folder_ready() {
+            return;
+        }
         let screen_sizes = self.library.screen_sizes().unwrap_or_default();
         let config = self.settings.engine.for_screens(&screen_sizes);
         let options = ClientOptions {
@@ -737,6 +779,7 @@ impl Engine {
             self.images_dir.clone(),
             self.tx.clone(),
         );
+        self.match_folder();
         tracing::info!(
             "Download run started ({} works, ratios {:?})",
             config.works.len(),
@@ -746,8 +789,8 @@ impl Engine {
             .name("kabegami-fetch".into())
             .spawn(move || {
                 let result = (|| {
-                    let mut library = Library::open(&db, &images_dir, &config.work_names())
-                        .map_err(|e| e.to_string())?;
+                    let mut library =
+                        Library::open_unreconciled(&db, &images_dir).map_err(|e| e.to_string())?;
                     let mut client = WallhavenClient::new(options);
                     let events = tx.clone();
                     let reports = Fetcher::new(&config, &mut client, &mut library, cancel)

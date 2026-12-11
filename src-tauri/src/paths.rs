@@ -18,20 +18,17 @@ pub struct Paths {
 }
 
 impl Paths {
-    pub fn new(app: &AppHandle) -> Self {
+    pub fn new(app: &AppHandle) -> tauri::Result<Self> {
         let resolver = app.path();
-        let data = resolver
-            .data_dir()
-            .expect("no application data folder")
-            .join("Kabegami");
+        let data = resolver.data_dir()?.join("Kabegami");
         let pictures = resolver.picture_dir().unwrap_or_else(|_| data.clone());
-        Self {
+        Ok(Self {
             settings: data.join("settings.json"),
             db: data.join(kabegami_core::library::DB_FILENAME),
             logs: data.join("logs"),
             thumbs: data.join("thumbs"),
             default_images: pictures.join("Kabegami"),
             data,
-        }
+        })
     }
 }

@@ -217,6 +217,7 @@ export const fr = {
     zeroRatio: "Un format ne peut pas avoir un côté nul.",
     zeroInterval: "Au moins une minute.",
     shortcutTaken: "Ce raccourci est déjà pris par une autre app, ou n'est pas valide.",
+    folderUnusable: "Kabegami ne peut pas écrire dans ce dossier. Choisissez-en un autre.",
     other: (message: string) => `Réglage refusé : ${message}`,
   },
 
@@ -232,6 +233,7 @@ export const fr = {
   chooseFolder: "Choisir un autre dossier",
   start: "Commencer",
   starting: "Kabegami prépare votre collection…",
+  startFailed: "Kabegami n'a pas pu démarrer la collection. Réessayez.",
   laterNote: "Vous pourrez ajouter ou retirer des œuvres à tout moment, dans la Collection.",
   back: "Retour",
   continue: "Continuer",

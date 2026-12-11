@@ -20,9 +20,8 @@ impl Engine {
     /// Tells the palette a change started or ended, without rebuilding everything.
     pub(super) fn set_busy(&mut self, busy: bool) {
         self.busy = busy;
-        let mut view = self.hub.view();
-        view.busy = busy;
-        self.hub.publish(view);
+        self.view.busy = busy;
+        self.shell.publish(self.view.clone());
     }
 
     pub(super) fn publish(&mut self) {
@@ -35,7 +34,8 @@ impl Engine {
             .chain(view.pending_ban.as_ref().map(|b| b.id.clone()))
             .collect();
         self.thumb_urls.retain(|id, _| shown.contains(id));
-        self.hub.publish(view);
+        self.view = view.clone();
+        self.shell.publish(view);
     }
 
     fn build_view(&mut self) -> PaletteView {

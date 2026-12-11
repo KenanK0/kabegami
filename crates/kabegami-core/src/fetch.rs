@@ -75,6 +75,9 @@ pub enum FetchEvent {
 pub enum FetchError {
     #[error("the download run was stopped")]
     Cancelled,
+    /// For example on a drive that is unplugged.
+    #[error("the wallpaper folder is out of reach")]
+    FolderMissing,
     #[error(transparent)]
     Library(#[from] LibraryError),
 }
@@ -137,6 +140,9 @@ impl<'a> Fetcher<'a> {
 
     /// Works in the user's order, then discovery with the slots exhausted works left unused.
     pub fn run(&mut self) -> Result<Vec<WorkReport>, FetchError> {
+        if !self.library.folder_available() {
+            return Err(FetchError::FolderMissing);
+        }
         self.library.remove_partial_downloads()?;
         let config = self.config;
         let mut reports = Vec::new();

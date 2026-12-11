@@ -17,15 +17,19 @@ pub struct Startup {
     pub settings: AppSettings,
     /// Set when this launch imported the Python fetcher's data: `(files, works)`.
     pub imported: Option<(usize, usize)>,
+    /// The settings file was damaged: the last good ones were used, or the defaults.
+    pub recovered: bool,
 }
 
 /// `legacy_config`: the Python fetcher's `config.yaml`, from `--import-legacy <path>`. Debug
 /// builds also look for the one in this repository.
 pub fn load_or_create(paths: &Paths, legacy_config: Option<PathBuf>) -> Result<Startup, String> {
-    if let Some(settings) = AppSettings::load(&paths.settings).map_err(|e| e.to_string())? {
+    let loaded = AppSettings::load_or_recover(&paths.settings).map_err(|e| e.to_string())?;
+    if let Some((settings, recovered)) = loaded {
         return Ok(Startup {
             settings,
             imported: None,
+            recovered,
         });
     }
 
@@ -61,7 +65,11 @@ pub fn load_or_create(paths: &Paths, legacy_config: Option<PathBuf>) -> Result<S
     settings
         .save(&paths.settings)
         .map_err(|e| format!("cannot save {}: {e}", paths.settings.display()))?;
-    Ok(Startup { settings, imported })
+    Ok(Startup {
+        settings,
+        imported,
+        recovered: false,
+    })
 }
 
 pub fn images_dir(settings: &AppSettings, paths: &Paths) -> PathBuf {

@@ -1,13 +1,11 @@
 //! What the window does to the collection and the settings. The window reads the library with
 //! its own connection; every change goes through here, so the engine's state stays right.
 
+use std::path::Path;
 use std::time::Instant;
 
 use kabegami_core::library::Library;
 use kabegami_core::settings::AppSettings;
-use tauri::Manager;
-use tauri_plugin_autostart::ManagerExt;
-use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
 use super::Engine;
 use super::bans::with_pick;
@@ -42,7 +40,7 @@ impl Engine {
             Ok(_) => {
                 tracing::info!("Favourite {id}: {on}");
                 if self.current_primary().as_deref() == Some(id) {
-                    self.tray.set_favourite(on);
+                    self.shell.set_favourite(on);
                 }
                 self.changed();
             }
@@ -116,14 +114,21 @@ impl Engine {
             return Err(problems);
         }
 
+        let folder = images_dir(&new, &self.paths);
+        if folder != self.images_dir
+            && let Err(err) = usable(&folder)
+        {
+            tracing::warn!("Cannot use the folder {}: {err}", folder.display());
+            let mut problem = Problem::new("folderUnusable", err);
+            problem.field = Some("images_dir".into());
+            return Err(vec![problem]);
+        }
+
         let old_shortcut = self.settings.shortcuts.palette.clone();
         let new_shortcut = new.shortcuts.palette.clone();
         if new_shortcut != old_shortcut {
-            let shortcuts = self.app.global_shortcut();
-            let _ = shortcuts.unregister(old_shortcut.as_str());
-            if let Err(err) = shortcuts.register(new_shortcut.as_str()) {
+            if let Err(err) = self.shell.change_shortcut(&old_shortcut, &new_shortcut) {
                 tracing::warn!("Cannot use the shortcut {new_shortcut}: {err}");
-                let _ = shortcuts.register(old_shortcut.as_str());
                 let mut problem = Problem::new("shortcutTaken", err);
                 problem.field = Some("shortcuts.palette".into());
                 return Err(vec![problem]);
@@ -131,15 +136,7 @@ impl Engine {
             tracing::info!("Palette shortcut: {new_shortcut}");
         }
         if new.start_with_system != self.settings.start_with_system {
-            let autostart = self.app.autolaunch();
-            let result = if new.start_with_system {
-                autostart.enable()
-            } else {
-                autostart.disable()
-            };
-            if let Err(err) = result {
-                tracing::warn!("Cannot change the start with the system: {err}");
-            }
+            self.shell.start_with_system(new.start_with_system);
         }
         let language_changed = new.language != self.settings.language;
 
@@ -148,11 +145,10 @@ impl Engine {
         if language_changed {
             crate::i18n::set(self.settings.language.as_deref());
             tracing::info!("Language: {}", crate::i18n::lang());
-            // The palette's page takes its language from its address.
-            crate::palette::reload_in_language(&self.app);
+            self.shell.reload_palette();
         }
         if language_changed || new_shortcut != old_shortcut {
-            self.tray.relabel(&new_shortcut);
+            self.shell.relabel(&new_shortcut);
         }
         Ok(self.settings.clone())
     }
@@ -162,20 +158,10 @@ impl Engine {
         let new = &self.settings;
         let folder = images_dir(new, &self.paths);
         if folder != self.images_dir {
-            match std::fs::create_dir_all(&folder)
-                .map_err(|e| e.to_string())
-                .and_then(|()| {
-                    Library::open(&self.paths.db, &folder, &new.engine.work_names())
-                        .map_err(|e| e.to_string())
-                }) {
+            match Library::open(&self.paths.db, &folder, &new.engine.work_names()) {
                 Ok(library) => {
                     tracing::info!("Wallpaper folder: {}", folder.display());
-                    *self
-                        .app
-                        .state::<crate::palette::LibraryPaths>()
-                        .images_dir
-                        .lock()
-                        .expect("images dir lock") = folder.clone();
+                    self.shell.set_images_dir(&folder);
                     self.library = library;
                     self.images_dir = folder;
                     self.thumb_urls.clear();
@@ -188,7 +174,7 @@ impl Engine {
         {
             self.next_rotation = Instant::now() + self.interval();
         }
-        self.tray.set_paused(self.settings.rotation.paused);
+        self.shell.set_paused(self.settings.rotation.paused);
         if old.engine.blocklist != self.settings.engine.blocklist
             || old.engine.works != self.settings.engine.works
         {
@@ -218,4 +204,12 @@ impl Engine {
         }
         self.changed();
     }
+}
+
+/// Makes the folder if needed, and checks that files can be written there.
+fn usable(folder: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(folder)?;
+    let probe = folder.join(format!(".kabegami-{}.tmp", std::process::id()));
+    std::fs::write(&probe, b"")?;
+    std::fs::remove_file(&probe)
 }

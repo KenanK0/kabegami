@@ -7,7 +7,7 @@
   import { app } from "../lib/app.svelte";
   import { i18n } from "../lib/i18n/index.svelte";
   import { wallhavenThumb } from "../lib/i18n/format";
-  import { ipc } from "../lib/ipc";
+  import { ipc, problemsOf } from "../lib/ipc";
   import type { PackView } from "../lib/types";
 
   const t = $derived(i18n.t);
@@ -16,6 +16,7 @@
   let step = $state<1 | 2>(1);
   let folder = $state<string | null>(null);
   let starting = $state(false);
+  let error = $state<string | null>(null);
 
   onMount(async () => {
     packs = await ipc.packs();
@@ -30,17 +31,23 @@
 
   async function pick() {
     const picked = await ipc.pickFolder();
-    if (picked) folder = picked;
+    if (picked) {
+      folder = picked;
+      error = null;
+    }
   }
 
   async function start() {
     starting = true;
+    error = null;
     try {
       await ipc.finishSetup([...chosen], folder);
       app.info = await ipc.appInfo();
       app.page = "now";
     } catch (e) {
       console.error(e);
+      const bad = problemsOf(e).some((p) => p.code === "folderUnusable");
+      error = bad ? t.problem.folderUnusable : t.startFailed;
       starting = false;
     }
   }
@@ -88,6 +95,7 @@
       <p class="path">{folder ?? app.info?.defaultImagesDir}</p>
       <p class="soft">{t.folderHelp}</p>
       <button class="button" onclick={pick}>{t.chooseFolder}</button>
+      {#if error}<p class="error" role="alert">{error}</p>{/if}
     </section>
     <footer>
       <button class="button quiet" onclick={() => (step = 1)} disabled={starting}>{t.back}</button>
