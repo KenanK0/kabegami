@@ -328,6 +328,24 @@ fn a_plugged_screen_gets_a_picture_once_things_settle() {
 }
 
 #[test]
+fn another_virtual_desktop_gets_the_same_wallpaper() {
+    let mut b = bench(&FOUR);
+    b.engine.handle(Command::System(SystemEvent::SpaceChanged));
+    assert_eq!(b.changes(), 0, "nothing to show yet");
+
+    b.engine.rotate();
+    let next = b.engine.next_rotation;
+    let round = b.engine.library.last_round().unwrap();
+    b.engine.handle(Command::System(SystemEvent::SpaceChanged));
+    assert_eq!(b.changes(), 2);
+    let world = b.pretend.world();
+    assert_eq!(world.applied[0], world.applied[1]);
+    drop(world);
+    assert_eq!(b.engine.next_rotation, next);
+    assert_eq!(b.engine.library.last_round().unwrap(), round);
+}
+
+#[test]
 fn a_folder_out_of_reach_is_told_once_and_costs_nothing() {
     let mut b = bench(&FOUR);
     b.engine.library.set_favourite("a1", true).unwrap();

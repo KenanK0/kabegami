@@ -1,15 +1,16 @@
 # Contributing
 
 Bug reports and ideas are welcome in the [issues](https://github.com/KenanK0/kabegami/issues). For
-a bug, say which version of Windows you have, and attach the last file of
-`%APPDATA%\Kabegami\logs`. Read it first: it names your wallpapers and their folders.
+a bug, say which version of Windows or macOS you have, and attach the last file of
+`%APPDATA%\Kabegami\logs` (`~/Library/Application Support/Kabegami/logs` on a Mac). Read it first: it names your wallpapers and their folders.
 
 Before a big change, open an issue: [docs/SPEC.md](docs/SPEC.md) lists what Kabegami will never do
 (NSFW, animated wallpapers, widgets, telemetry).
 
 ## Develop
 
-You need Rust (rustup, stable MSVC toolchain), Node.js, and WebView2 (built into Windows 11).
+You need Rust (rustup), Node.js, and on Windows WebView2 (built into Windows 11) and the MSVC
+toolchain, on a Mac Xcode's command line tools. The commands below are for Windows.
 
 ```powershell
 npm install
@@ -35,6 +36,13 @@ cargo run -p kabegami-core --example fetch -- C:\Temp\kabegami-try "One Piece"
 # tag search and previews against the real Wallhaven, nothing downloaded
 cargo run -p kabegami-core --example preview -- find Frieren
 cargo run -p kabegami-core --example preview -- pack nature
+```
+
+Without a Mac, the Mac's platform layer can still be type-checked; the CI does the rest:
+
+```powershell
+rustup target add aarch64-apple-darwin
+cargo clippy -p kabegami-desktop --target aarch64-apple-darwin -- -D warnings
 ```
 
 ## Layout

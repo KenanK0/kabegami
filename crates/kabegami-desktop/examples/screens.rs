@@ -43,6 +43,10 @@ fn main() {
             }
             println!("slideshow on: {:?}", desktop.slideshow_on());
             println!("{:?}", desktop.conditions());
+            #[cfg(target_os = "macos")]
+            for (id, picture) in kabegami_desktop::macos::current() {
+                println!("{id} shows {}", picture.display());
+            }
         }
         Some("set") => {
             let images: Vec<PathBuf> = args[1..].iter().map(PathBuf::from).collect();

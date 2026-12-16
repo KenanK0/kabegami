@@ -125,6 +125,13 @@ pub enum Command {
     },
 }
 
+enum Shown {
+    /// `(screen, picture)`.
+    PerScreen(Vec<(String, PathBuf)>),
+    /// One picture across every screen.
+    Span(PathBuf),
+}
+
 pub struct Engine {
     shell: Box<dyn Shell>,
     desktop: Box<dyn Desktop>,
@@ -157,6 +164,8 @@ pub struct Engine {
     suggestion: Option<Suggestion>,
     /// A wallpaper change is under way.
     busy: bool,
+    /// What the desktop was last told to show.
+    shown: Option<Shown>,
     /// Thumbnails as `data:` URLs, by wallpaper id.
     thumb_urls: HashMap<String, String>,
     /// The download of this session: running or the last one.
@@ -207,6 +216,7 @@ impl Engine {
             pending_ban: None,
             suggestion: None,
             busy: false,
+            shown: None,
             thumb_urls: HashMap::new(),
             progress: Default::default(),
             revision: 0,
@@ -374,7 +384,25 @@ impl Engine {
             self.desktop.set_wallpapers(pictures)
         };
         self.set_busy(false);
+        if result.is_ok() {
+            self.shown = Some(Shown::PerScreen(pictures.to_vec()));
+        }
         result
+    }
+
+    /// Another virtual desktop is on show, with an older wallpaper: gives it the current one.
+    /// Nothing is picked, recorded or delayed, and there is no transition.
+    fn show_again(&self) {
+        let result = match &self.shown {
+            Some(Shown::PerScreen(pictures)) if pictures.iter().all(|(_, p)| p.is_file()) => {
+                self.desktop.set_wallpapers(pictures)
+            }
+            Some(Shown::Span(picture)) if picture.is_file() => self.desktop.set_span(picture),
+            _ => return,
+        };
+        if let Err(err) = result {
+            tracing::warn!("Cannot show the wallpaper on this desktop: {err}");
+        }
     }
 
     /// Whether every screen plugged in now got a picture in the round on screen.
@@ -722,7 +750,13 @@ impl Engine {
                 self.apply(&files)
             }
             Assignment::Span(id) => match self.path_of(id) {
-                Some(path) => self.desktop.set_span(&path),
+                Some(path) => {
+                    let result = self.desktop.set_span(&path);
+                    if result.is_ok() {
+                        self.shown = Some(Shown::Span(path));
+                    }
+                    result
+                }
                 None => return,
             },
         };
@@ -824,6 +858,7 @@ impl Engine {
                 self.screens_changed = Some(Instant::now() + SCREENS_SETTLE)
             }
             SystemEvent::Resumed => self.next_fetch_check = Instant::now(),
+            SystemEvent::SpaceChanged => self.show_again(),
         }
     }
 

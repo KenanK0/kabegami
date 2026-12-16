@@ -13,6 +13,7 @@ mod palette;
 mod paths;
 mod protocol;
 mod shell;
+mod shortcut;
 mod tray;
 mod update;
 mod window;
@@ -21,7 +22,7 @@ use std::sync::mpsc;
 
 use engine::{Command, Engine};
 use kabegami_desktop::Watcher;
-use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use crate::paths::Paths;
@@ -37,6 +38,7 @@ pub const MAIN: &str = "main";
 
 /// Shows the main window, creating it if it was closed.
 pub fn show_main_window(app: &AppHandle) {
+    in_the_dock(app, true);
     if let Some(window) = app.get_webview_window(MAIN) {
         let _ = window.unminimize();
         let _ = window.show();
@@ -54,7 +56,27 @@ pub fn show_main_window(app: &AppHandle) {
     }
 }
 
-/// Logs go to `%APPDATA%\Kabegami\logs` (one file a day, the last 7 kept), and to the console in
+/// On a Mac, Kabegami is in the Dock and has a menu only while its window is open.
+#[cfg(target_os = "macos")]
+fn in_the_dock(app: &AppHandle, shown: bool) {
+    let policy = match shown {
+        true => tauri::ActivationPolicy::Regular,
+        false => tauri::ActivationPolicy::Accessory,
+    };
+    if let Err(err) = app.set_activation_policy(policy) {
+        tracing::warn!("Cannot change the Dock: {err}");
+    }
+    if shown {
+        // The palette hides the whole app when it closes.
+        let _ = app.show();
+        kabegami_desktop::macos::redraw_menu();
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn in_the_dock(_app: &AppHandle, _shown: bool) {}
+
+/// Logs go to the `logs` folder of the app's data (one file a day, the last 7 kept), and to the console in
 /// debug builds.
 fn init_logging(paths: &Paths) -> Option<tracing_appender::non_blocking::WorkerGuard> {
     use tracing_subscriber::prelude::*;
@@ -170,7 +192,7 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         let body = format!(
             "{} ({})",
             i18n::t("shortcut_taken"),
-            shortcut.replace("Super", "Win")
+            shortcut::shown(&shortcut)
         );
         shell::notify(app, &body);
     }
@@ -179,7 +201,9 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     update::watch(app);
-    if !hidden {
+    if hidden {
+        in_the_dock(app, false);
+    } else {
         show_main_window(app);
     }
     Ok(())
@@ -246,13 +270,19 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while starting Kabegami");
 
-    app.run(|_app, event| {
+    app.run(|app, event| match event {
         // Closing the last window keeps Kabegami running in the tray; only Quit exits.
-        if let RunEvent::ExitRequested {
+        RunEvent::ExitRequested {
             api, code: None, ..
-        } = event
-        {
-            api.prevent_exit();
-        }
+        } => api.prevent_exit(),
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Destroyed,
+            ..
+        } if label == MAIN => in_the_dock(app, false),
+        // Opened again from the Applications folder or the Dock.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => show_main_window(app),
+        _ => {}
     });
 }

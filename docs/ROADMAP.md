@@ -590,10 +590,26 @@ Windows 11 24H2.
 
 ---
 
+## macOS (experimental)
+
+**Work**:
+- `kabegami-desktop/src/macos.rs`: screens by their stable UUID, a wallpaper per screen, a panorama
+  cut per screen, lock, sleep, screens and virtual desktops, Low Power Mode, costly connections.
+- A wallpaper set on a Mac only goes to the Space on show: `SystemEvent::SpaceChanged` makes the
+  engine set the same one again when another Space comes on show.
+- Starting at login: a launch agent in `~/Library/LaunchAgents`, never for an app run from its disk
+  image.
+- In the Dock only while the window is open; a one-colour icon in the menu bar.
+- One `.dmg` for Apple silicon and Intel, signed "ad hoc" (no Apple account).
+
+**Checks**: the CI installs it on GitHub's Macs, checks the wallpaper, the login entry and quitting,
+and keeps pictures of the screen. Never tried: several screens, several Spaces, unlock, sleep, a
+downloaded app's first launch, a real update.
+
 ## After v1
 
-See the "After v1" section of [SPEC.md](SPEC.md): the v1.1 "ambiance", the lock screen, macOS,
-more sources.
+See the "After v1" section of [SPEC.md](SPEC.md): the v1.1 "ambiance", the lock screen, the
+transition on macOS, more sources.
 
 ## Development notes
 

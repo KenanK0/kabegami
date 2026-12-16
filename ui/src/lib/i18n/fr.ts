@@ -1,6 +1,8 @@
 // The window's words in French, the source language. en.ts must have the same keys (a test checks
 // it) and the same kind of value for each.
 
+import { mac } from "../platform";
+
 const rules = new Intl.PluralRules("fr");
 const n = (count: number) => new Intl.NumberFormat("fr").format(count);
 /** "1 fond", "2 fonds": French counts 0 and 1 as singular. */
@@ -208,9 +210,9 @@ export const fr = {
   shortcutRecord: "Cliquez, puis appuyez sur les touches",
   shortcutRecording: "Appuyez sur les touches…",
   languageGroup: "Langue",
-  languageSystem: "Celle de Windows",
+  languageSystem: mac ? "Celle du Mac" : "Celle de Windows",
   startupGroup: "Démarrage",
-  startWithSystem: "Démarrer avec Windows",
+  startWithSystem: mac ? "Ouvrir avec la session" : "Démarrer avec Windows",
   updatesGroup: "Mises à jour",
   checkUpdates: "Chercher les mises à jour une fois par jour",
   checkNow: "Vérifier maintenant",

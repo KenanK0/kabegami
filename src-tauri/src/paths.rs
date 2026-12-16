@@ -1,4 +1,5 @@
-//! Where Kabegami keeps its files: `%APPDATA%\Kabegami`, and the wallpapers in `Pictures`.
+//! Where Kabegami keeps its files: `%APPDATA%\Kabegami` (`~/Library/Application Support/Kabegami`
+//! on a Mac), and the wallpapers in `Pictures`.
 
 use std::path::PathBuf;
 

@@ -1,8 +1,8 @@
 // Helpers for .github/workflows/release.yml.
 //
 //   node scripts/release.mjs check <tag>           fails unless every version is the tag's
-//   node scripts/release.mjs latest <tag> <folder>  writes the updater's latest.json next to the
-//                                                  signed installer
+//   node scripts/release.mjs latest <tag> <folder>  writes the updater's latest.json next to what
+//                                                  the updates install, all signed
 
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -28,16 +28,23 @@ if (command === "check") {
   }
 } else if (command === "latest") {
   const files = readdirSync(folder);
-  const installer = files.find((f) => f.endsWith(`_${version}_x64-setup.exe`));
-  if (!installer || !files.includes(`${installer}.sig`)) fail(`no signed installer for ${version} in ${folder}`);
+  const signed = (end) => {
+    const file = files.find((f) => f.endsWith(end));
+    if (!file || !files.includes(`${file}.sig`)) fail(`no signed *${end} in ${folder}`);
+    return {
+      signature: readFileSync(join(folder, `${file}.sig`), "utf8").trim(),
+      url: `${REPOSITORY}/releases/download/${tag}/${file}`,
+    };
+  };
+  const mac = signed(`_${version}_universal.app.tar.gz`);
   const latest = {
     version,
     pub_date: new Date().toISOString(),
     platforms: {
-      "windows-x86_64": {
-        signature: readFileSync(join(folder, `${installer}.sig`), "utf8").trim(),
-        url: `${REPOSITORY}/releases/download/${tag}/${installer}`,
-      },
+      "windows-x86_64": signed(`_${version}_x64-setup.exe`),
+      // One app for both kinds of Macs.
+      "darwin-aarch64": mac,
+      "darwin-x86_64": mac,
     },
   };
   writeFileSync(join(folder, "latest.json"), JSON.stringify(latest, null, 2) + "\n");

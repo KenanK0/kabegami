@@ -2,6 +2,7 @@
 
 use std::sync::mpsc::Sender;
 
+use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Wry};
@@ -82,11 +83,7 @@ pub fn build(
     )?;
 
     let icon = TrayIconBuilder::with_id("main")
-        .icon(
-            app.default_window_icon()
-                .cloned()
-                .expect("the app has an icon"),
-        )
+        .icon_templated(icon(app))
         .tooltip("Kabegami")
         .menu(&menu)
         .show_menu_on_left_click(true)
@@ -129,7 +126,19 @@ pub fn build(
     })
 }
 
-/// The shortcut is shown next to it, the way Windows writes it.
+/// The shortcut is shown next to it. Only Windows aligns what comes after a tab.
 fn palette_label(shortcut: &str) -> String {
-    format!("{}\t{}", t("palette"), shortcut.replace("Super", "Win"))
+    let gap = if cfg!(windows) { "\t" } else { "   " };
+    format!("{}{gap}{}", t("palette"), crate::shortcut::shown(shortcut))
+}
+
+/// The app's icon, or on a Mac a shape that the menu bar draws in its own colour.
+fn icon(app: &AppHandle) -> Image<'_> {
+    if cfg!(target_os = "macos") {
+        tauri::include_image!("icons/menu-bar.png")
+    } else {
+        app.default_window_icon()
+            .cloned()
+            .expect("the app has an icon")
+    }
 }

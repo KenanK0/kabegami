@@ -7,6 +7,7 @@
   import { onMount, tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
+  import { commandKey, undoKeys } from "../lib/platform";
   import type { Action, Info, PaletteView } from "./types";
   import { date, size, t, website } from "./i18n";
 
@@ -128,7 +129,7 @@
   });
 
   function onkeydown(e: KeyboardEvent) {
-    if (e.ctrlKey && e.key.toLowerCase() === "z") {
+    if (commandKey(e) && e.key.toLowerCase() === "z") {
       undo();
       e.preventDefault();
       return;
@@ -324,7 +325,7 @@
       {#if pending}
         <div class="undo" role="status">
           <p>{t.banned(secondsLeft)}</p>
-          <button class="action" onclick={undo}>{t.undo}<kbd>Ctrl Z</kbd></button>
+          <button class="action" onclick={undo}>{t.undo}<kbd>{undoKeys.join(" ")}</kbd></button>
           <div class="countdown" style:--share={pendingShare} aria-hidden="true"></div>
         </div>
       {/if}
@@ -368,10 +369,10 @@
     overflow: hidden;
   }
 
-  /* Room around the card for its shadow; the window is exactly this size. */
+  /* Room around the card for its whole shadow: the window is exactly this size, and cuts the rest. */
   .shell {
     display: inline-block;
-    padding: 16px 22px 24px;
+    padding: 16px 30px 52px;
     outline: none;
   }
   .shell.asleep {

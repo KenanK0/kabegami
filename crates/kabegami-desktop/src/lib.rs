@@ -10,7 +10,9 @@ pub mod autostart;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
-mod macos;
+pub mod macos;
+#[cfg(any(target_os = "macos", test))]
+mod panorama;
 pub mod transition;
 #[cfg(windows)]
 mod windows;
@@ -58,6 +60,9 @@ pub enum SystemEvent {
     DisplaysChanged,
     /// The computer woke up from sleep: catch up on what was missed.
     Resumed,
+    /// Another virtual desktop is on show, with a wallpaper of its own (macOS): it needs the
+    /// current one.
+    SpaceChanged,
 }
 
 #[derive(Debug, thiserror::Error)]

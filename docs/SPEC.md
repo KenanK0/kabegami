@@ -20,7 +20,7 @@ behind `kabegami-desktop`'s `Desktop` trait.
 | Platform | Status |
 |---|---|
 | Windows | v1 |
-| macOS | After v1, once a tester with a Mac is available. The code stays Mac-ready. |
+| macOS 12 and later | Experimental from v1: free, without an Apple account, tested on GitHub's Macs only. It stays so until people with Macs have tried it. |
 | Linux | Best effort, later. Each desktop needs its own code, and GNOME has no per-screen wallpaper. |
 
 ## How it behaves
@@ -116,7 +116,8 @@ API terms forbid wallpaper apps.
   - "day of <work>";
   - a weight slider per work;
   - a colour filter in the collection.
-- **Later**: lock screen (if Windows allows it cleanly without admin rights), macOS, more sources.
+- **Later**: lock screen (if Windows allows it cleanly without admin rights), the transition on
+  macOS, more sources.
 - **Never**: animated or video wallpapers, desktop widgets.
 
 ## Publishing

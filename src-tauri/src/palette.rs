@@ -27,8 +27,9 @@ use tauri::{
 use crate::engine::Command;
 
 pub const LABEL: &str = "palette";
-/// Gap between the palette and the bottom of the screen's work area, in logical pixels.
-const BOTTOM_GAP: f64 = 36.0;
+/// Gap between the palette and the bottom of the screen's work area, in logical pixels. The window
+/// also holds the shadow, 52 pixels below the card.
+const BOTTOM_GAP: f64 = 8.0;
 
 /// Everything the palette shows, as the engine last published it.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -191,7 +192,7 @@ impl Hub {
             app,
             view: Arc::default(),
             place: Arc::default(),
-            size: Arc::new(Mutex::new((604.0, 220.0))),
+            size: Arc::new(Mutex::new((620.0, 248.0))),
             open: Arc::default(),
         }
     }
@@ -246,6 +247,8 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .resizable(false)
         .visible(false)
         .focused(false)
+        // On a Mac, a window otherwise belongs to one virtual desktop.
+        .visible_on_all_workspaces(cfg!(target_os = "macos"))
         .build()?;
     let palette = window.clone();
     window.on_window_event(move |event| {
@@ -287,6 +290,11 @@ pub fn hide(window: &WebviewWindow) {
     }
     tracing::debug!("Palette hidden");
     let _ = window.hide();
+    #[cfg(target_os = "macos")]
+    if window.get_webview_window(crate::MAIN).is_none() {
+        // Gives the keyboard back to the app the user was in.
+        let _ = window.app_handle().hide();
+    }
     window.state::<Hub>().open.store(false, Ordering::Relaxed);
     rest(window, true);
 }
@@ -354,10 +362,21 @@ pub fn toggle(app: &AppHandle) {
     }
     let hub = app.state::<Hub>();
     let cursor = app.cursor_position().ok();
+    let primary = app.primary_monitor().ok().flatten();
+    // A Mac places the mouse and the screens in points. Tauri multiplies the mouse's by the main
+    // screen's scale, and looks for a screen in points.
+    let to_points = match &primary {
+        Some(primary) if cfg!(target_os = "macos") => primary.scale_factor(),
+        _ => 1.0,
+    };
     let monitor = cursor
-        .and_then(|c| app.monitor_from_point(c.x, c.y).ok().flatten())
-        .or_else(|| app.primary_monitor().ok().flatten());
-    if let Some(monitor) = monitor {
+        .and_then(|c| {
+            app.monitor_from_point(c.x / to_points, c.y / to_points)
+                .ok()
+                .flatten()
+        })
+        .or(primary);
+    if let Some(monitor) = &monitor {
         let area = monitor.work_area();
         *hub.place.lock().expect("palette place lock") = Some(Place {
             scale: monitor.scale_factor(),
@@ -369,16 +388,27 @@ pub fn toggle(app: &AppHandle) {
     }
     // The wallpaper screen under the mouse: the palette acts on its wallpaper.
     let view = hub.view();
-    let here = cursor
-        .and_then(|c| {
+    let here = if cfg!(target_os = "macos") {
+        // Each screen's place is in its own scale there: only the corners can be compared.
+        monitor.and_then(|m| {
+            let corner = *m.position();
+            view.screens
+                .iter()
+                .find(|s| (s.x, s.y) == (corner.x, corner.y))
+        })
+    } else {
+        cursor.and_then(|c| {
             view.screens.iter().find(|s| {
                 let (x, y) = (c.x as i32, c.y as i32);
                 x >= s.x && x < s.x + s.width as i32 && y >= s.y && y < s.y + s.height as i32
             })
         })
-        .or(view.screens.first())
-        .map(|s| s.id.clone());
+    }
+    .or(view.screens.first())
+    .map(|s| s.id.clone());
 
+    #[cfg(target_os = "macos")]
+    let _ = app.show(); // see `hide`
     rest(&window, false);
     hub.open.store(true, Ordering::Relaxed);
     place(&hub, &window);
@@ -403,6 +433,12 @@ fn place(hub: &Hub, window: &WebviewWindow) {
         - size.height as i32
         - (BOTTOM_GAP * place.scale).round() as i32;
     let position = PhysicalPosition::new(x, y);
+    // A Mac counts in points: the scale to divide by is this screen's, not the window's last one.
+    #[cfg(target_os = "macos")]
+    let (position, size) = (
+        position.to_logical::<f64>(place.scale),
+        size.to_logical::<f64>(place.scale),
+    );
     // Moving to a screen of another scale makes Windows resize the window on the way: set the
     // position, then the size and the position again, on the right screen this time.
     let _ = window.set_position(position);

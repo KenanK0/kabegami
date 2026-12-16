@@ -7,6 +7,7 @@
   import { app } from "../lib/app.svelte";
   import { i18n } from "../lib/i18n/index.svelte";
   import { ipc, problemsOf } from "../lib/ipc";
+  import { keycaps, mac } from "../lib/platform";
   import type { DeepPartial, DownloadMode, Lang, Problem, RotationMode, Settings } from "../lib/types";
 
   const t = $derived(i18n.t);
@@ -89,8 +90,7 @@
     void apply("folders", { local_folders: settings.local_folders.filter((f) => f !== folder) });
   }
 
-  /** "Super+Ctrl+W" as keycaps, the way Windows names the keys. */
-  const keys = $derived(shortcut.split("+").map((k) => (k === "Super" ? "Win" : k)));
+  const keys = $derived(keycaps(shortcut));
 
   let updateState = $state<"idle" | "checking" | "upToDate" | "failed" | "installing" | "notInstalled">("idle");
 
@@ -159,14 +159,16 @@
         />
         <span>{t.onUnlock}</span>
       </label>
-      <label class="check">
-        <input
-          type="checkbox"
-          checked={s.rotation.transition}
-          onchange={(e) => apply("rotation", { rotation: { transition: e.currentTarget.checked } })}
-        />
-        <span>{t.transition} <span class="soft help">{t.transitionHelp}</span></span>
-      </label>
+      {#if !mac}
+        <label class="check">
+          <input
+            type="checkbox"
+            checked={s.rotation.transition}
+            onchange={(e) => apply("rotation", { rotation: { transition: e.currentTarget.checked } })}
+          />
+          <span>{t.transition} <span class="soft help">{t.transitionHelp}</span></span>
+        </label>
+      {/if}
       {@render errors("rotation")}
     </section>
 

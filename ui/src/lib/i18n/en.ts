@@ -1,5 +1,6 @@
 // The window's words in English. Same keys as fr.ts, the source.
 
+import { mac } from "../platform";
 import type { Messages } from "./fr";
 
 const rules = new Intl.PluralRules("en");
@@ -197,9 +198,9 @@ export const en: Messages = {
   shortcutRecord: "Click, then press the keys",
   shortcutRecording: "Press the keys…",
   languageGroup: "Language",
-  languageSystem: "Windows' own",
+  languageSystem: mac ? "The Mac's own" : "Windows' own",
   startupGroup: "Startup",
-  startWithSystem: "Start with Windows",
+  startWithSystem: mac ? "Open at login" : "Start with Windows",
   updatesGroup: "Updates",
   checkUpdates: "Look for updates once a day",
   checkNow: "Check now",

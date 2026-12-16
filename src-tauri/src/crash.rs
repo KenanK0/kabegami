@@ -67,7 +67,23 @@ fn message(text: &str) {
     }
 }
 
-#[cfg(not(windows))]
+/// Works from any thread, and even when the app itself cannot show anything.
+#[cfg(target_os = "macos")]
+fn message(text: &str) {
+    let shown = std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", "on run argv"])
+        .args([
+            "-e",
+            r#"display alert "Kabegami" message (item 1 of argv) as critical"#,
+        ])
+        .args(["-e", "end run", text])
+        .status();
+    if shown.is_err() {
+        eprintln!("{text}");
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn message(text: &str) {
     eprintln!("{text}");
 }

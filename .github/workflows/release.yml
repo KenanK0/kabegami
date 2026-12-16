@@ -1,4 +1,4 @@
-# A tag `v<version>` builds the installer and drafts a release. Nothing is public until the draft
+# A tag `v<version>` builds the installers and drafts a release. Nothing is public until the draft
 # is published by hand. See docs/RELEASING.md.
 name: Release
 
@@ -10,11 +10,9 @@ permissions:
   contents: read
 
 jobs:
-  release:
+  windows:
     runs-on: windows-latest
     timeout-minutes: 120
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -40,12 +38,79 @@ jobs:
         run: npx tauri build --config src-tauri/tauri.release.conf.json -- --profile dist
       - name: Install, run, uninstall
         run: ./scripts/smoke-test.ps1 -Installer (Get-Item target/dist/bundle/nsis/*-setup.exe)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows
+          path: target/dist/bundle/nsis/*
+          if-no-files-found: error
+
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: The tag matches the version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/release.mjs check "$TAG"
+      - run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - run: npm ci
+      - run: npm run build
+      - run: cargo test --workspace --locked
+      - name: Licences of what the app is made of
+        run: node scripts/third-party.mjs target/THIRD-PARTY.txt
+      - name: Build the app for both kinds of Macs
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        # Ejecting the disk image fails at times on GitHub's Macs ("Resource busy"): try twice.
+        run: |
+          build() { npx tauri build --target universal-apple-darwin --config src-tauri/tauri.release.conf.json -- --profile dist; }
+          build || { sleep 15; build; }
+      - name: Install, run, look
+        run: scripts/smoke-test.sh target/universal-apple-darwin/dist/bundle/dmg/*.dmg "$RUNNER_TEMP/screenshots"
+      - name: Gather what is released
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          mkdir release
+          cd target/universal-apple-darwin/dist/bundle
+          cp dmg/*.dmg "$GITHUB_WORKSPACE/release/"
+          cp macos/Kabegami.app.tar.gz "$GITHUB_WORKSPACE/release/Kabegami_${TAG#v}_universal.app.tar.gz"
+          cp macos/Kabegami.app.tar.gz.sig "$GITHUB_WORKSPACE/release/Kabegami_${TAG#v}_universal.app.tar.gz.sig"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-mac
+          path: release/*
+          if-no-files-found: error
+
+  draft:
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: release
+          merge-multiple: true
       - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          node scripts/release.mjs latest $env:TAG target/dist/bundle/nsis
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $files = Get-ChildItem target/dist/bundle/nsis -File | ForEach-Object FullName
-          gh release create $env:TAG --draft --verify-tag --title "Kabegami $($env:TAG.Substring(1))" --generate-notes $files
+          node scripts/release.mjs latest "$TAG" release
+          gh release create "$TAG" --draft --verify-tag --title "Kabegami ${TAG#v}" --generate-notes release/*

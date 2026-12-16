@@ -8,6 +8,7 @@
   import { i18n } from "../lib/i18n/index.svelte";
   import { countdown, longDate, size, when } from "../lib/i18n/format";
   import { imageUrl, ipc } from "../lib/ipc";
+  import { commandKey, undoKeys } from "../lib/platform";
   import BanDialog from "../components/BanDialog.svelte";
   import type { ScreenView } from "../lib/types";
 
@@ -24,7 +25,7 @@
     const timer = setInterval(() => (now = Date.now()), 250);
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || document.querySelector("dialog[open]")) return;
-      if (e.ctrlKey && e.key.toLowerCase() === "z") return void ipc.act({ action: "undo_ban" });
+      if (commandKey(e) && e.key.toLowerCase() === "z") return void ipc.act({ action: "undo_ban" });
       if (e.ctrlKey || e.altKey || e.metaKey) return;
       if (e.key === "ArrowRight") ipc.act({ action: "next" });
       else if (e.key === "ArrowLeft") ipc.act({ action: "previous" });
@@ -173,7 +174,7 @@
       {#if pending}
         <div class="note" role="status">
           <span>{t.banned(pendingLeft)}</span>
-          <button class="button" onclick={() => ipc.act({ action: "undo_ban" })}>{t.undo} <kbd>Ctrl</kbd><kbd>Z</kbd></button>
+          <button class="button" onclick={() => ipc.act({ action: "undo_ban" })}>{t.undo} {#each undoKeys as k (k)}<kbd>{k}</kbd>{/each}</button>
         </div>
       {/if}
 

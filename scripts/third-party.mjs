@@ -20,8 +20,11 @@ function licences(folder) {
     .map((f) => readFileSync(join(folder, f.name), "utf8").replaceAll("\r\n", "\n").trim());
 }
 
+// The systems of the app being built.
+const PLATFORMS =
+  process.platform === "darwin" ? ["aarch64-apple-darwin", "x86_64-apple-darwin"] : ["x86_64-pc-windows-msvc"];
 const metadata = JSON.parse(
-  execFileSync("cargo", ["metadata", "--format-version", "1", "--locked", "--filter-platform", "x86_64-pc-windows-msvc"], {
+  execFileSync("cargo", ["metadata", "--format-version", "1", "--locked", ...PLATFORMS.flatMap((p) => ["--filter-platform", p])], {
     encoding: "utf8",
     maxBuffer: 256 * 1024 * 1024,
   }),

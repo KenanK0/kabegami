@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged by Tauri into the app's own. -->
+<plist version="1.0">
+<dict>
+  <!-- The system's own windows (choosing a folder) follow the user's language. -->
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>en</string>
+    <string>fr</string>
+  </array>
+  <!-- Why macOS asks, when a folder of pictures chosen in the settings is in one of these. -->
+  <key>NSDesktopFolderUsageDescription</key>
+  <string>To show the pictures of the folder you chose as wallpapers.</string>
+  <key>NSDocumentsFolderUsageDescription</key>
+  <string>To show the pictures of the folder you chose as wallpapers.</string>
+  <key>NSDownloadsFolderUsageDescription</key>
+  <string>To show the pictures of the folder you chose as wallpapers.</string>
+  <key>NSNetworkVolumesUsageDescription</key>
+  <string>To show the pictures of the folder you chose as wallpapers.</string>
+  <key>NSRemovableVolumesUsageDescription</key>
+  <string>To show the pictures of the folder you chose as wallpapers.</string>
+</dict>
+</plist>
