@@ -15,7 +15,17 @@ Kabegami only installs an update signed with its private key (made by `tauri sig
 public half is in `src-tauri/tauri.conf.json`). This is not Windows' code signing.
 
 - The private key is **never in the repository**. The workflow reads it from two secrets:
-  `TAURI_SIGNING_PRIVATE_KEY`, and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if it has a password.
+  `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+- It is made once, in a terminal, with a password that only its owner knows:
+
+  ```powershell
+  npx tauri signer generate -w "$env:USERPROFILE\.tauri\kabegami-release.key"
+  Get-Content -Raw "$env:USERPROFILE\.tauri\kabegami-release.key" | gh secret set TAURI_SIGNING_PRIVATE_KEY
+  gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD   # asks for it
+  ```
+
+  Then the content of `kabegami-release.key.pub` goes in `pubkey`, in `src-tauri/tauri.conf.json`.
+  **After the first release, the key must not change**: installed apps only trust the old one.
 - **Keep a copy of it somewhere safe.** If it is lost, no installed app can be updated any more:
   everyone has to install again by hand. If it leaks, anyone who can publish a release can send
   their own program to every user.
