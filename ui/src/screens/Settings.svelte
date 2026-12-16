@@ -92,6 +92,38 @@
   /** "Super+Ctrl+W" as keycaps, the way Windows names the keys. */
   const keys = $derived(shortcut.split("+").map((k) => (k === "Super" ? "Win" : k)));
 
+  let updateState = $state<"idle" | "checking" | "upToDate" | "failed" | "installing" | "notInstalled">("idle");
+
+  async function checkUpdate() {
+    updateState = "checking";
+    try {
+      app.update = await ipc.checkUpdate();
+      updateState = app.update ? "idle" : "upToDate";
+    } catch {
+      updateState = "failed";
+    }
+  }
+
+  async function installUpdate() {
+    updateState = "installing";
+    try {
+      await ipc.installUpdate();
+    } catch {
+      updateState = "notInstalled";
+    }
+  }
+
+  const updateText = $derived(
+    {
+      idle: app.update ? t.updateReady(app.update.version) + "." : "",
+      checking: t.checking,
+      upToDate: t.upToDate,
+      failed: t.updateFailed,
+      installing: t.updateInstalling,
+      notInstalled: t.updateNotInstalled,
+    }[updateState],
+  );
+
   const modes: RotationMode[] = ["coordinated", "independent", "panorama"];
   const downloadModes: DownloadMode[] = ["automatic_with_summary", "automatic", "manual"];
   const languages: (Lang | null)[] = [null, "fr", "en"];
@@ -309,6 +341,29 @@
         />
         <span>{t.startWithSystem}</span>
       </label>
+    </section>
+
+    <section>
+      <h2>{t.updatesGroup}</h2>
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={s.check_updates}
+          onchange={(e) => apply("updates", { check_updates: e.currentTarget.checked })}
+        />
+        <span>{t.checkUpdates}</span>
+      </label>
+      <div class="pair">
+        {#if app.update}
+          <button class="button primary" onclick={installUpdate} disabled={updateState === "installing"}>
+            {t.updateInstall}
+          </button>
+        {:else}
+          <button class="button" onclick={checkUpdate} disabled={updateState === "checking"}>{t.checkNow}</button>
+        {/if}
+        <span class="soft" role="status">{updateText}</span>
+      </div>
+      {@render errors("updates")}
     </section>
 
     <p class="soft about">{t.about(app.info?.version ?? "")}</p>

@@ -1,6 +1,6 @@
 // The window's shared state: where the user is, and what the engine last published.
 
-import type { AppInfo, View } from "./types";
+import type { AppInfo, Update, View } from "./types";
 
 export type Page = "now" | "collection" | "settings";
 
@@ -36,6 +36,7 @@ export const app = $state({
   shelf: firstShelf(),
   view: null as View | null,
   info: null as AppInfo | null,
+  update: null as Update | null,
 });
 
 export function go(page: Page, shelf?: Shelf) {

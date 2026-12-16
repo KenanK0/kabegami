@@ -14,6 +14,7 @@ mod paths;
 mod protocol;
 mod shell;
 mod tray;
+mod update;
 mod window;
 
 use std::path::PathBuf;
@@ -148,6 +149,7 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         images_dir: std::sync::Mutex::new(first_run::images_dir(&startup.settings, &paths)),
     });
     app.manage(window::PreviewRun::default());
+    app.manage(update::Found::default());
     let shell = AppShell {
         app: app.clone(),
         tray,
@@ -206,6 +208,7 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         shell::notify(app, &body);
         tracing::info!("Imported {files} files of {works} works");
     }
+    update::watch(app);
     if !args.hidden {
         show_main_window(app);
     }
@@ -226,6 +229,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol(protocol::SCHEME, protocol::handle)
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -257,6 +261,9 @@ pub fn run() {
             window::pick_folder,
             window::setup_packs,
             window::setup_finish,
+            update::update_status,
+            update::update_check,
+            update::update_install,
         ])
         .setup(|app| {
             i18n::set(None);

@@ -5,6 +5,7 @@
 //   ?mock=first      the first run
 //   ?mock=empty      no wallpaper yet
 //   &swatch=white    force the colours of the main screen's picture (white, black, red, yellow…)
+//   &update          a newer version is out
 //   &page=collection|settings  &work=<name>  &add=<name>  &scheme=light|dark  &lang=en
 //
 // With scripts/mock_pictures.py run once, it shows pictures of your own collection
@@ -379,6 +380,7 @@ export async function install() {
     downloads: { mode: "automatic_with_summary" },
     shortcuts: { palette: "Super+Ctrl+W" },
     start_with_system: true,
+    check_updates: true,
     language: null,
     setup_pending: setupPending,
   };
@@ -477,6 +479,11 @@ export async function install() {
           return structuredClone(settings);
         case "settings_update":
           return updateSettings(a.patch);
+        case "update_status":
+          return params.has("update") ? { version: "0.2.0" } : null;
+        case "update_check":
+          await sleep(600);
+          return null;
         case "pick_folder":
           return "D:\\Wallpapers";
         case "setup_packs":

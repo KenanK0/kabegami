@@ -121,7 +121,8 @@ API terms forbid wallpaper apps.
 
 ## Publishing
 
-- GPL-3.0. The repository stays private until v1.
+- Free and open source (GPL-3.0). The repository is private until the first beta.
 - Updates through GitHub Releases. The updater can only read public releases, so it goes live with
   publication.
-- Code signing (SignPath for open source, or Azure Trusted Signing) is decided at publication.
+- Code signing: SignPath, free for open source, once the first release is out (see
+  [RELEASING.md](RELEASING.md)). Azure's signing is not open to individuals in Europe.

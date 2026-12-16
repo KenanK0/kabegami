@@ -1,91 +1,63 @@
 # Kabegami
 
-A desktop wallpaper manager. It curates wallpapers from Wallhaven (anime, video games and more),
-applies a different one to each screen, lets you like, ban or skip the current one from the
-keyboard, and never shows fanservice.
+A wallpaper manager for Windows. Choose the anime, video games and places you like: Kabegami finds
+their wallpapers on [Wallhaven](https://wallhaven.cc), puts a different one on each screen, and
+changes them as often as you want. Never NSFW, never fanservice.
 
-**Work in progress.** [docs/SPEC.md](docs/SPEC.md) describes what v1 will do, and
-[docs/ROADMAP.md](docs/ROADMAP.md) how it gets built, step by step.
+Free, open source, no account, no ads, no telemetry. In English and French.
 
-## Status
+**Kabegami is in beta.**
 
-Steps 1 to 5 of 6 are done:
-- the engine works and behaves like the Python fetcher:
-  - Wallhaven client, filters, SQLite library, downloads, collection recheck, rotation, and the
-    import of the Python data;
-  - 96 tests;
-  - real runs give the same files and refusals as the Python;
-- Kabegami now runs the wallpaper instead of the Windows slideshow:
-  - it lives in the tray and starts with Windows;
-  - it changes the wallpaper every minute (the default) and on unlock, with a transition of its
-    own: the new picture comes up like a photograph being developed, darkest tones first;
-  - it downloads on its own: daily for the first week, then every 3 days, and never on battery
-    saver or a metered connection;
-- `Win+Ctrl+W` opens a palette over the desktop, dyed in the wallpaper's colours: `→`/`←` next
-  and previous, `F` favourite, `B` ban (with a reason, and 10 s to undo with `Ctrl+Z`), `I` the
-  wallpaper's details and tags, `Esc` to close. After 3 bans share a tag, it suggests blocking it.
+## What it does
 
-- the window (from the tray) takes the colours of the wallpaper on show:
-  - **Now**: the screens drawn to scale, each with its wallpaper;
-  - **Collection**: each work's wallpapers, Favourites, History and Banned;
-  - **adding a work**: type its name, pick its Wallhaven tags, and see what the next download
-    would bring and what it would refuse, and why;
-  - **Settings**: every change applies at once;
-  - **the first run**: starter packs (anime, video games, nature, space, cities, minimal), then
-    the folder;
-  - in French and English.
+- **Your works, not a category**: pick starter packs, or type a name. Before adding a work, see what
+  it would bring, and what would be refused and why.
+- **A strict filter**: on top of Wallhaven's own rating, every tag is checked against a blocklist
+  that you can change.
+- **Your own pictures too**: add your folders. Kabegami never changes or deletes a file there.
+- **`Win+Ctrl+W`** opens a palette over the desktop: next, previous, favourite, ban (with an undo),
+  and who made the wallpaper.
+- **Your favourites are kept forever.** Other downloads are replaced by newer ones, so the folder
+  does not grow without end.
+- **Discreet**: it lives in the tray, and downloads nothing in battery saver or on a metered
+  connection.
 
-The tray menu has the main actions too.
+## Install
 
-The Python fetcher in [legacy/](legacy/) is replaced: Kabegami imported its data and renamed its
-`state.json`. Don't run it any more.
+Download `Kabegami_x.y.z_x64-setup.exe` from the
+[latest release](https://github.com/KenanK0/kabegami/releases/latest), and run it. It needs no
+administrator rights.
 
-Data and logs live in `%APPDATA%\Kabegami`. The wallpapers stay where they are.
+The installer is not signed yet, so Windows shows "Windows protected your PC": choose **More info**,
+then **Run anyway**.
 
-## Develop
+Kabegami is made for Windows 10 and 11 (64-bit). So far it has only been tried on Windows 11 23H2:
+tell us how it goes on yours.
 
-You need Rust (rustup, stable MSVC toolchain), Node.js, and WebView2 (built into Windows 11).
+To uninstall it, use Windows' Settings > Apps. Your wallpapers stay in `Pictures\Kabegami`. Your
+settings stay too, unless you tick "Delete the application data".
 
-```powershell
-npm install
-npm run tauri dev               # run the app
-cargo test --workspace          # engine and app tests
-npm run check                   # type-check the UI
-npm test                        # UI tests: contrast, translations
+## Privacy
 
-# the interface in a browser, on a fake engine (no Tauri), for screenshots
-python scripts/mock_pictures.py # optional: a few of your own pictures for the mocks
-npm run dev                     # then http://localhost:1420/?mock (also ?mock=first, ?mock=empty)
+Kabegami collects nothing and has no server. It only connects to:
+- **wallhaven.cc**, to search for wallpapers and download them. Like any website, it sees your IP
+  address and what you search for;
+- **github.com**, to look for a new version once a day. You can turn this off in the settings.
 
-# the everyday app: build it, then run it once; it then starts with Windows, in the tray
-npm run build; cargo build --release -p kabegami --features custom-protocol
-.\target\release\kabegami.exe --hidden
+Its windows are drawn by WebView2, a part of Windows, which follows
+[Microsoft's privacy statement](https://privacy.microsoft.com/privacystatement). Settings, library
+and logs stay on your computer, in `%APPDATA%\Kabegami`.
 
-# the platform layer alone: screens, slideshow state, battery saver, metered connection
-cargo run -p kabegami-desktop --example screens
+## The wallpapers
 
-# one real download run into a scratch folder (never the real wallpaper folder)
-cargo run -p kabegami-core --example fetch -- C:\Temp\kabegami-try "One Piece"
+They belong to their authors. Kabegami shows who published each one, and links to its page and its
+source. It is not affiliated with Wallhaven.
 
-# tag search and previews against the real Wallhaven, nothing downloaded
-cargo run -p kabegami-core --example preview -- find Frieren
-cargo run -p kabegami-core --example preview -- pack nature
-```
+## Contributing
 
-## Layout
-
-| Path | What it is |
-|---|---|
-| `crates/kabegami-core/` | The engine: sources, content filters, library (SQLite), downloads, rotation. No UI, no OS calls. |
-| `crates/kabegami-desktop/` | The platform layer: list screens, apply a wallpaper per screen, stop the Windows slideshow, watch unlock, screen and sleep events. |
-| `src-tauri/` | The desktop app: tray, windows, shortcut, scheduler. |
-| `ui/` | The interface (Svelte 5 + TypeScript). |
-| `scripts/` | Development helpers (pictures for the browser mocks). |
-| `legacy/` | The original Python fetcher, replaced by Kabegami since step 3. |
-| `docs/SPEC.md` | What Kabegami does and why. |
-| `docs/ROADMAP.md` | The build steps to v1, what is done, and how each step is checked. |
-| `docs/DESIGN.md` | The interface's design: tokens, type, wireframes, motion. |
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+GPL-3.0-or-later. See [LICENSE](LICENSE). The licences of the software it is made with are in
+`THIRD-PARTY.txt`, next to the installed app.

@@ -563,15 +563,23 @@ on anybody else's.
 
 ## Step 7: polish
 
-- NSIS installer (`npm run tauri build`) and summary notifications.
-- The `updater` plugin, with a `tauri signer generate` key pair. The private key never goes in
-  the repo. **Known limit**: the updater cannot read the Releases of a private repo, so it goes
-  live when the repo is published.
-- GitHub Actions: `cargo test`, `clippy`, UI tests and the Windows build on every push. The macOS
-  compile check is manual only, because macOS minutes cost 10× more on a private repo.
-- Rewrite README and GUIDE for Kabegami.
+- **Installer** (NSIS, for the current user, no administrator rights). The uninstaller also removes
+  the "start with Windows" entry (`src-tauri/windows/hooks.nsh`), and the settings and library only
+  if the user ticks the box. The wallpapers always stay.
+- **Updates** (`src-tauri/src/update.rs`): looks at the GitHub releases once a day, can be turned
+  off, and installs only when asked. It cannot read the releases of a private repository, so it
+  goes live when the repository is published.
+- **The manifest** (`src-tauri/windows/app.manifest`) declares Windows 8 and later: without it,
+  Windows refuses the layered child windows that the transition needs on Windows 11 24H2.
+- **CI** (`.github/workflows/`): every push is tested, then the installer is built, installed, run
+  and uninstalled on a clean Windows (`scripts/smoke-test.ps1`). A `v*` tag drafts a release: see
+  [RELEASING.md](RELEASING.md).
+- **Licences** of everything inside the app: `scripts/third-party.mjs` writes `THIRD-PARTY.txt`,
+  installed next to the app.
+- **README** for users, [CONTRIBUTING.md](../CONTRIBUTING.md) for developers.
 
-**Checks**: the installer installs, the app starts with Windows, and CI is green.
+**Checks**: CI is green. Still to try on real computers: Windows 10, and the transition on
+Windows 11 24H2.
 
 ---
 

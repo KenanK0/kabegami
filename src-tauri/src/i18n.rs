@@ -51,6 +51,10 @@ pub fn t(key: &str) -> &'static str {
             "Un téléchargement est déjà en cours.",
             "A download is already running.",
         ),
+        "update_found" => (
+            "Une mise à jour est disponible, dans les réglages :",
+            "An update is available, in the settings:",
+        ),
         "folder_missing" => (
             "Le dossier des fonds est introuvable :",
             "The wallpaper folder is out of reach:",

@@ -29,12 +29,38 @@
     "targets": [
       "nsis"
     ],
+    "publisher": "KenanK0",
+    "homepage": "https://github.com/KenanK0/kabegami",
+    "copyright": "Copyright (C) 2026 KenanK0. GPL-3.0-or-later.",
+    "license": "GPL-3.0-or-later",
+    "category": "Utility",
+    "shortDescription": "A wallpaper manager",
+    "longDescription": "A wallpaper manager: a different wallpaper on each screen, from the works you like, never NSFW.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["English", "French"],
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "windows/hooks.nsh"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBDREIzRURCNDBBMTc3RTcKUldUbmQ2RkEyejdiRERRUDk4djZnRUxrUm9HaTZMakV2KzhMRmFIZDA4U05Ucy9Cb0tOcWhhYm4K",
+      "endpoints": [
+        "https://github.com/KenanK0/kabegami/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

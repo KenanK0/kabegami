@@ -15,6 +15,7 @@ import type {
   RoundView,
   Settings,
   TagHit,
+  Update,
   View,
   Work,
 } from "./types";
@@ -63,6 +64,12 @@ export const ipc = {
   updateSettings: (patch: DeepPartial<Settings>) =>
     invoke<Settings>("settings_update", { patch }) as Promise<Settings>,
   pickFolder: () => invoke<string | null>("pick_folder"),
+
+  update: () => invoke<Update | null>("update_status"),
+  onUpdate: (f: (update: Update) => void): Promise<UnlistenFn> =>
+    listen<Update>("kabegami:update", (e) => f(e.payload)),
+  checkUpdate: () => invoke<Update | null>("update_check"),
+  installUpdate: () => invoke<void>("update_install"),
 
   packs: () => invoke<PackView[]>("setup_packs"),
   finishSetup: (packs: string[], folder: string | null) =>

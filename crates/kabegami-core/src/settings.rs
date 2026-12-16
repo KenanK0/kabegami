@@ -402,6 +402,8 @@ pub struct AppSettings {
     pub downloads: DownloadSettings,
     pub shortcuts: ShortcutSettings,
     pub start_with_system: bool,
+    /// Look for updates once a day.
+    pub check_updates: bool,
     /// `fr` or `en`; `None` follows the system's language.
     pub language: Option<String>,
     /// A new user has not picked their starter packs and folder yet: the window opens on the
@@ -422,6 +424,7 @@ impl Default for AppSettings {
             downloads: DownloadSettings::default(),
             shortcuts: ShortcutSettings::default(),
             start_with_system: true,
+            check_updates: true,
             language: None,
             setup_pending: false,
         }

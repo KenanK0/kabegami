@@ -36,16 +36,20 @@
     const onScheme = () => (systemMode = dark.matches ? "dark" : "light");
     dark.addEventListener("change", onScheme);
     let unlisten: (() => void) | undefined;
+    let unlistenUpdate: (() => void) | undefined;
     (async () => {
       const [info, view] = await Promise.all([ipc.appInfo(), ipc.view()]);
       i18n.lang = info.lang;
       app.info = info;
       app.view = view;
       unlisten = await ipc.onView((v) => (app.view = v));
+      app.update = await ipc.update();
+      unlistenUpdate = await ipc.onUpdate((u) => (app.update = u));
     })().catch((e) => console.error(e));
     return () => {
       dark.removeEventListener("change", onScheme);
       unlisten?.();
+      unlistenUpdate?.();
     };
   });
 
@@ -73,11 +77,16 @@
           >
         {/each}
       </nav>
-      {#if app.page === "now" && app.view && !app.view.empty}
-        <button class="button quiet" onclick={() => ipc.act({ action: "pause" })}>
-          {paused ? t.resume : t.pause}
-        </button>
-      {/if}
+      <div class="side">
+        {#if app.update && app.page !== "settings"}
+          <button class="button" onclick={() => go("settings")}>{t.updateReady(app.update.version)}</button>
+        {/if}
+        {#if app.page === "now" && app.view && !app.view.empty}
+          <button class="button quiet" onclick={() => ipc.act({ action: "pause" })}>
+            {paused ? t.resume : t.pause}
+          </button>
+        {/if}
+      </div>
     </header>
     <main>
       {#if app.page === "now"}
@@ -105,6 +114,11 @@
     gap: 16px;
     padding: 10px 28px 0;
     border-bottom: 1px solid var(--line);
+  }
+
+  .side {
+    display: flex;
+    gap: 10px;
   }
 
   nav {

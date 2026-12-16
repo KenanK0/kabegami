@@ -21,6 +21,11 @@ export interface AppInfo {
   defaultImagesDir: string;
 }
 
+/** An update found, ready to install. */
+export interface Update {
+  version: string;
+}
+
 // -- collection ---------------------------------------------------------------------------------
 
 export type Kind = "anime" | "game" | "theme" | "discovery";
@@ -157,6 +162,7 @@ export interface Settings {
   downloads: { mode: DownloadMode };
   shortcuts: { palette: string };
   start_with_system: boolean;
+  check_updates: boolean;
   language: Lang | null;
   setup_pending: boolean;
 }

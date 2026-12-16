@@ -1,0 +1,51 @@
+# A tag `v<version>` builds the installer and drafts a release. Nothing is public until the draft
+# is published by hand. See docs/RELEASING.md.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: The tag matches the version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/release.mjs check $env:TAG
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - run: cargo test --workspace --locked
+      - name: Licences of what the app is made of
+        run: node scripts/third-party.mjs target/THIRD-PARTY.txt
+      - name: Build the signed installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: npx tauri build --config src-tauri/tauri.release.conf.json -- --profile dist
+      - name: Install, run, uninstall
+        run: ./scripts/smoke-test.ps1 -Installer (Get-Item target/dist/bundle/nsis/*-setup.exe)
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          node scripts/release.mjs latest $env:TAG target/dist/bundle/nsis
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $files = Get-ChildItem target/dist/bundle/nsis -File | ForEach-Object FullName
+          gh release create $env:TAG --draft --verify-tag --title "Kabegami $($env:TAG.Substring(1))" --generate-notes $files
