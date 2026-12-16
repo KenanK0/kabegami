@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, kabegami]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 

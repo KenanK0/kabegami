@@ -22,7 +22,6 @@ use std::sync::mpsc;
 use engine::{Command, Engine};
 use kabegami_desktop::Watcher;
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
-use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use crate::paths::Paths;
@@ -30,7 +29,7 @@ use crate::shell::AppShell;
 
 /// Launched at sign-in: no window.
 fn hidden() -> bool {
-    std::env::args().skip(1).any(|arg| arg == "--hidden")
+    std::env::args().skip(1).any(|arg| arg == shell::HIDDEN)
 }
 
 /// The main window's label.
@@ -106,20 +105,11 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         tracing::warn!("Setting to fix: {problem}");
     }
 
-    // Start with the system, as the settings say (not before the first run asked). Enabling again on every launch points the entry
-    // at this exe, wherever it was moved or installed (a debug build registers the debug exe).
-    let autostart = app.autolaunch();
-    let result = if startup.settings.setup_pending {
-        Ok(())
-    } else if startup.settings.start_with_system {
-        autostart.enable()
-    } else if autostart.is_enabled().unwrap_or(false) {
-        autostart.disable()
-    } else {
-        Ok(())
-    };
-    if let Err(err) = result {
-        tracing::warn!("Cannot change the start with the system: {err}");
+    // Start with the system, as the settings say (not before the first run asked). Every launch
+    // points the entry at this exe, wherever it was moved or installed (a debug build registers
+    // the debug exe).
+    if !startup.settings.setup_pending {
+        shell::refresh_autostart(startup.settings.start_with_system);
     }
 
     let (tx, rx) = mpsc::channel::<Command>();
@@ -202,10 +192,6 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             show_main_window(app)
         }))
-        .plugin(tauri_plugin_autostart::init(
-            MacosLauncher::LaunchAgent,
-            Some(vec!["--hidden"]),
-        ))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())

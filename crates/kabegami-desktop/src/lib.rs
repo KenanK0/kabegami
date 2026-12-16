@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub mod autostart;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]

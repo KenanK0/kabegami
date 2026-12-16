@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
+use kabegami_desktop::{DesktopError, autostart};
 use tauri::{AppHandle, Manager};
-use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
@@ -97,15 +97,12 @@ impl Shell for AppShell {
     }
 
     fn start_with_system(&self, on: bool) {
-        let autostart = self.app.autolaunch();
         let result = if on {
-            autostart.enable()
+            this_exe().and_then(|exe| autostart::enable(NAME, &exe, HIDDEN))
         } else {
-            autostart.disable()
+            autostart::disable(NAME)
         };
-        if let Err(err) = result {
-            tracing::warn!("Cannot change the start with the system: {err}");
-        }
+        log_autostart(result);
     }
 
     fn relabel(&self, shortcut: &str) {
@@ -123,5 +120,29 @@ impl Shell for AppShell {
             .images_dir
             .lock()
             .expect("images dir lock") = folder.to_path_buf();
+    }
+}
+
+/// The argument of a launch at sign-in: no window.
+pub const HIDDEN: &str = "--hidden";
+/// The entry's name, which the uninstaller removes (`windows/hooks.nsh`).
+const NAME: &str = "Kabegami";
+
+/// At launch: keeps the entry right, without undoing what the user chose in the Task Manager.
+pub fn refresh_autostart(on: bool) {
+    log_autostart(if on {
+        this_exe().and_then(|exe| autostart::refresh(NAME, &exe, HIDDEN))
+    } else {
+        autostart::disable(NAME)
+    });
+}
+
+fn this_exe() -> Result<std::path::PathBuf, DesktopError> {
+    std::env::current_exe().map_err(|err| DesktopError::Os(err.to_string()))
+}
+
+fn log_autostart(result: Result<(), DesktopError>) {
+    if let Err(err) = result {
+        tracing::warn!("Cannot change the start with the system: {err}");
     }
 }

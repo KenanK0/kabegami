@@ -572,6 +572,10 @@ on anybody else's.
 - **Updates** (`src-tauri/src/update.rs`): looks at the GitHub releases once a day, can be turned
   off, and installs only when asked. It cannot read the releases of a private repository, so it
   goes live when the repository is published.
+- **Starting with Windows** (`crates/kabegami-desktop/src/autostart.rs`) replaces Tauri's
+  `autostart` plugin, which wrote the entry for every user when run as administrator (the
+  uninstaller could not remove it), did not quote the path, and undid a block set in the Task
+  Manager at every launch. The CI found the first one.
 - **The manifest** (`src-tauri/windows/app.manifest`) declares Windows 8 and later: without it,
   Windows refuses the layered child windows that the transition needs on Windows 11 24H2.
 - **CI** (`.github/workflows/`): every push is tested, then the installer is built, installed, run
