@@ -1,7 +1,5 @@
 //! "Check my collection again": after the rules change (a new blocked tag, a smaller cap…),
 //! find the wallpapers that no longer pass, show why, and delete them once the user confirms.
-//! The rule-checking core of `legacy/wallfetch/clean.py`; its migration of old file names and
-//! Reddit images is not needed any more.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};

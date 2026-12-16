@@ -1,4 +1,4 @@
-//! Where Kabegami keeps its files.
+//! Where Kabegami keeps its files: `%APPDATA%\Kabegami`, and the wallpapers in `Pictures`.
 
 use std::path::PathBuf;
 
@@ -6,8 +6,6 @@ use tauri::{AppHandle, Manager};
 
 #[derive(Debug, Clone)]
 pub struct Paths {
-    /// `%APPDATA%\Kabegami`.
-    pub data: PathBuf,
     pub settings: PathBuf,
     pub db: PathBuf,
     pub logs: PathBuf,
@@ -28,7 +26,6 @@ impl Paths {
             logs: data.join("logs"),
             thumbs: data.join("thumbs"),
             default_images: pictures.join("Kabegami"),
-            data,
         })
     }
 }

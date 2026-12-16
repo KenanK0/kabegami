@@ -237,6 +237,7 @@ export const en: Messages = {
   stepStart: "Off you go",
   packWorks: (count) => plural(count, "work", "works"),
   packsChosen: (count) => (count === 0 ? "Choose at least one pack." : `${plural(count, "pack", "packs")} chosen.`),
+  startWithSystemHelp: "Kabegami stays in the notification area and changes your wallpapers. You can change this any time in the settings.",
   folderHelp: "The wallpapers are plain files: you can open them, copy them, back them up.",
   chooseFolder: "Choose another folder",
   start: "Start",

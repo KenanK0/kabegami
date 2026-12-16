@@ -249,6 +249,7 @@ export const fr = {
   stepStart: "C'est parti",
   packWorks: (count: number) => plural(count, "œuvre", "œuvres"),
   packsChosen: (count: number) => (count === 0 ? "Choisissez au moins un pack." : `${plural(count, "pack choisi", "packs choisis")}.`),
+  startWithSystemHelp: "Kabegami reste dans la zone de notification et change vos fonds d'écran. À modifier quand vous voulez dans les réglages.",
   folderHelp: "Les fonds sont des fichiers ordinaires : vous pouvez les ouvrir, les copier, les sauvegarder.",
   chooseFolder: "Choisir un autre dossier",
   start: "Commencer",

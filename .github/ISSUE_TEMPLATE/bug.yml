@@ -1,0 +1,40 @@
+name: Something does not work
+description: A crash, a wrong wallpaper, a setting that does nothing...
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what Kabegami did instead. English or French.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of Kabegami
+      description: At the bottom of the settings.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Version of Windows
+      description: Press Win+R, type `winver`, Enter.
+      placeholder: Windows 11, 24H2
+    validations:
+      required: true
+  - type: input
+    id: screens
+    attributes:
+      label: Screens
+      placeholder: "2 screens: 3840x2160 and 1920x1080"
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: >
+        The last lines of the newest file in `%APPDATA%\Kabegami\logs` (and `crash.log` if there is
+        one). Read them first: they name your wallpapers and folders.
+      render: text

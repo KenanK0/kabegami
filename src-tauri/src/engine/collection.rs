@@ -148,7 +148,9 @@ impl Engine {
             }
             tracing::info!("Palette shortcut: {new_shortcut}");
         }
-        if new.start_with_system != self.settings.start_with_system {
+        // The first run asks before anything starts with the system.
+        let set_up = self.settings.setup_pending && !new.setup_pending;
+        if set_up || new.start_with_system != self.settings.start_with_system {
             self.shell.start_with_system(new.start_with_system);
         }
         let language_changed = new.language != self.settings.language;

@@ -1,5 +1,4 @@
 //! Wallhaven API client: throttling, retries and response parsing.
-//! Ported from `legacy/wallfetch/wallhaven.py`.
 //!
 //! Content is always requested with `purity=100` (SFW only): Kabegami never shows NSFW content,
 //! even on request.

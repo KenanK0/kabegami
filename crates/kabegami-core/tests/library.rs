@@ -1,4 +1,4 @@
-//! Ported from `legacy/tests/test_library.py`. `state.json` became a SQLite database.
+//! The library: the folder and its database stay in step.
 
 mod common;
 

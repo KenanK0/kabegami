@@ -1,4 +1,4 @@
-//! Shared test helpers, ported from `legacy/tests/conftest.py`.
+//! Shared test helpers.
 #![allow(dead_code)] // each test file uses a different subset
 
 use std::collections::{BTreeMap, HashMap};

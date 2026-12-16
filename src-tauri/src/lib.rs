@@ -17,7 +17,6 @@ mod tray;
 mod update;
 mod window;
 
-use std::path::PathBuf;
 use std::sync::mpsc;
 
 use engine::{Command, Engine};
@@ -29,25 +28,9 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use crate::paths::Paths;
 use crate::shell::AppShell;
 
-struct Args {
-    hidden: bool,
-    import_legacy: Option<PathBuf>,
-}
-
-fn args() -> Args {
-    let mut args = Args {
-        hidden: false,
-        import_legacy: None,
-    };
-    let mut it = std::env::args().skip(1);
-    while let Some(arg) = it.next() {
-        match arg.as_str() {
-            "--hidden" => args.hidden = true,
-            "--import-legacy" => args.import_legacy = it.next().map(PathBuf::from),
-            _ => {}
-        }
-    }
-    args
+/// Launched at sign-in: no window.
+fn hidden() -> bool {
+    std::env::args().skip(1).any(|arg| arg == "--hidden")
 }
 
 /// The main window's label.
@@ -107,26 +90,28 @@ struct Running {
 }
 
 fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    let args = args();
+    let hidden = hidden();
     let paths = app.state::<Paths>().inner().clone();
     let log_guard = init_logging(&paths);
     crash::install(&paths.logs);
     tracing::info!(
         "Kabegami {} starting{}",
         env!("CARGO_PKG_VERSION"),
-        if args.hidden { " (hidden)" } else { "" }
+        if hidden { " (hidden)" } else { "" }
     );
 
-    let startup = first_run::load_or_create(&paths, args.import_legacy)?;
+    let startup = first_run::load_or_create(&paths)?;
     i18n::set(startup.settings.language.as_deref());
     for problem in startup.settings.validate() {
         tracing::warn!("Setting to fix: {problem}");
     }
 
-    // Start with the system, as the settings say. Enabling again on every launch points the entry
+    // Start with the system, as the settings say (not before the first run asked). Enabling again on every launch points the entry
     // at this exe, wherever it was moved or installed (a debug build registers the debug exe).
     let autostart = app.autolaunch();
-    let result = if startup.settings.start_with_system {
+    let result = if startup.settings.setup_pending {
+        Ok(())
+    } else if startup.settings.start_with_system {
         autostart.enable()
     } else if autostart.is_enabled().unwrap_or(false) {
         autostart.disable()
@@ -203,13 +188,8 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         shell::notify(app, i18n::t("settings_recovered"));
     }
 
-    if let Some((files, works)) = startup.imported {
-        let body = format!("{files} {}", i18n::t("imported"));
-        shell::notify(app, &body);
-        tracing::info!("Imported {files} files of {works} works");
-    }
     update::watch(app);
-    if !args.hidden {
+    if !hidden {
         show_main_window(app);
     }
     Ok(())

@@ -1,5 +1,5 @@
 //! The engine's rules: which works to follow, how many wallpapers to fetch and keep, and the
-//! minimum quality a wallpaper needs. Ported from `legacy/wallfetch/config.py`.
+//! minimum quality a wallpaper needs.
 
 use serde::{Deserialize, Serialize};
 

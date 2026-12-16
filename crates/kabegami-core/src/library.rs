@@ -1,5 +1,4 @@
 //! The wallpaper folder and what Kabegami remembers about it, in SQLite.
-//! Ported from `legacy/wallfetch/library.py`, which kept the same data in `state.json`.
 //!
 //! Only files recorded here are ever deleted: anything else in the folder (pictures the user put
 //! there by hand) is left alone. Every change is committed at once, so an interrupted run never
@@ -396,9 +395,6 @@ impl Library {
         Ok(library)
     }
 
-    /// [`Library::open`] without looking at the folder, for the legacy import (which must fill
-    /// the database before files are adopted with their modification time).
-    ///
     /// Opens without matching the database to the folder: for a second connection, while the
     /// app's main one already did.
     pub fn open_unreconciled(db_path: &Path, images_dir: &Path) -> Result<Self> {
@@ -419,10 +415,6 @@ impl Library {
             db_path: db_path.to_path_buf(),
             images_dir: images_dir.to_path_buf(),
         })
-    }
-
-    pub(crate) fn conn_mut(&mut self) -> &mut Connection {
-        &mut self.conn
     }
 
     /// Whether nothing at all is recorded yet (a fresh install).

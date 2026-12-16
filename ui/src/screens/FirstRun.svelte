@@ -15,6 +15,7 @@
   let chosen = $state<Set<string>>(new Set());
   let step = $state<1 | 2>(1);
   let folder = $state<string | null>(null);
+  let startWithSystem = $state(true);
   let starting = $state(false);
   let error = $state<string | null>(null);
 
@@ -41,7 +42,7 @@
     starting = true;
     error = null;
     try {
-      await ipc.finishSetup([...chosen], folder);
+      await ipc.finishSetup([...chosen], folder, startWithSystem);
       app.info = await ipc.appInfo();
       app.page = "now";
     } catch (e) {
@@ -95,6 +96,10 @@
       <p class="path">{folder ?? app.info?.defaultImagesDir}</p>
       <p class="soft">{t.folderHelp}</p>
       <button class="button" onclick={pick}>{t.chooseFolder}</button>
+      <label class="check">
+        <input type="checkbox" bind:checked={startWithSystem} />
+        <span>{t.startWithSystem}<span class="soft help">{t.startWithSystemHelp}</span></span>
+      </label>
       {#if error}<p class="error" role="alert">{error}</p>{/if}
     </section>
     <footer>
@@ -124,6 +129,16 @@
   header > p {
     font-size: 15px;
     max-width: 60ch;
+  }
+  .check {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    margin-top: 14px;
+  }
+  .help {
+    display: block;
+    font-size: 12px;
   }
   .steps {
     list-style: none;

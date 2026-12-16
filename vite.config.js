@@ -30,7 +30,7 @@ export default defineConfig(({ command }) => ({
     strictPort: true,
     host: host || "127.0.0.1",
     hmr: host ? { protocol: "ws", host, port: 1421 } : undefined,
-    watch: { ignored: ["**/src-tauri/**", "**/crates/**", "**/target/**", "**/legacy/**"] },
+    watch: { ignored: ["**/src-tauri/**", "**/crates/**", "**/target/**"] },
   },
   test: {
     include: ["src/**/*.test.ts"],

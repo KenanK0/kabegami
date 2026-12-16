@@ -141,21 +141,6 @@ fn settings_saved_before_the_first_run_screen_are_past_it() {
 }
 
 #[test]
-fn the_strict_filter_is_the_fetchers_own() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../legacy/config.yaml");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return;
-    };
-    let legacy =
-        kabegami_core::legacy_import::LegacyConfig::parse(&text, std::path::Path::new("."))
-            .unwrap();
-    assert_eq!(
-        legacy.config.blocklist,
-        kabegami_core::settings::STRICT_BLOCKLIST.map(String::from)
-    );
-}
-
-#[test]
 fn a_big_screen_asks_for_bigger_pictures() {
     use kabegami_core::settings::min_resolution;
     assert_eq!(min_resolution(&[]), (1920, 1080));

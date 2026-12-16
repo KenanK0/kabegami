@@ -1,21 +1,21 @@
 //! One real download run against Wallhaven, without the app: the engine's end-to-end check.
 //!
 //! ```text
-//! cargo run -p kabegami-core --example fetch -- <folder> [--config <config.yaml>] [work...]
+//! cargo run -p kabegami-core --example fetch -- <folder> [work...]
 //! ```
 //!
-//! Reads the works, blocklist and defaults from a legacy `config.yaml` (by default
-//! `legacy/config.yaml`), keeps only the works named (all of them if none is), and downloads into
-//! `<folder>/all` with the database at `<folder>/library.db`. The config's own `output_dir` is
-//! ignored, so the real wallpaper folder is never touched. Run it twice to see the cycle go on.
+//! Takes the works of the Anime and Video games packs, keeps only the ones named (all of them if
+//! none is), and downloads into `<folder>/all` with the database at `<folder>/library.db`. Run it
+//! twice to see the cycle go on.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
 use kabegami_core::fetch::{CancelFlag, FetchEvent, Fetcher};
-use kabegami_core::legacy_import::LegacyConfig;
 use kabegami_core::library::{DB_FILENAME, Library};
+use kabegami_core::packs;
+use kabegami_core::settings::AppSettings;
 use kabegami_core::wallhaven::{ClientOptions, WallhavenApi, WallhavenClient};
 
 fn main() -> ExitCode {
@@ -29,30 +29,14 @@ fn main() -> ExitCode {
 
     let mut args = std::env::args().skip(1);
     let Some(folder) = args.next().map(PathBuf::from) else {
-        eprintln!("usage: fetch <folder> [--config <config.yaml>] [work...]");
+        eprintln!("usage: fetch <folder> [work...]");
         return ExitCode::from(2);
     };
-    let mut config_path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../legacy/config.yaml");
-    let mut only: Vec<String> = Vec::new();
-    while let Some(arg) = args.next() {
-        if arg == "--config" {
-            config_path = args
-                .next()
-                .map(PathBuf::from)
-                .expect("--config needs a path");
-        } else {
-            only.push(arg);
-        }
-    }
+    let only: Vec<String> = args.collect();
 
-    let mut config = match LegacyConfig::load(&config_path) {
-        Ok(legacy) => legacy.config,
-        Err(err) => {
-            eprintln!("{err}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let mut config = AppSettings::default().engine;
+    let ids = ["anime".to_string(), "games".to_string()];
+    config.works = packs::works_of(&ids, "en", &config.defaults);
     if !only.is_empty() {
         config.works.retain(|w| only.contains(&w.name));
         let missing: Vec<&String> = only
@@ -60,7 +44,7 @@ fn main() -> ExitCode {
             .filter(|name| config.work(name).is_none())
             .collect();
         if !missing.is_empty() {
-            eprintln!("not in {}: {missing:?}", config_path.display());
+            eprintln!("not in the packs: {missing:?}");
             return ExitCode::FAILURE;
         }
     }

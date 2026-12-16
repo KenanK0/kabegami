@@ -1,4 +1,4 @@
-//! Ported from `legacy/tests/test_fetch.py`.
+//! Download runs: quotas, refusals, cycles and the cap.
 
 mod common;
 

@@ -1,4 +1,4 @@
-//! Pure decision rules: is this wallpaper acceptable? Ported from `legacy/wallfetch/filters.py`.
+//! Pure decision rules: is this wallpaper acceptable?
 
 use std::io::Cursor;
 use std::sync::LazyLock;

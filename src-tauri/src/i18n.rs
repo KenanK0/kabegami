@@ -71,10 +71,6 @@ pub fn t(key: &str) -> &'static str {
         "see_logs" => ("Les détails sont dans", "The details are in"),
         "fetch_failed" => ("Le téléchargement a échoué :", "The download failed:"),
         "nothing_new" => ("Rien de nouveau cette fois.", "Nothing new this time."),
-        "imported" => (
-            "fonds importés depuis l'ancien script.",
-            "wallpapers imported from the old script.",
-        ),
         _ => (key_leak(key), key_leak(key)),
     };
     if french() { fr } else { en }

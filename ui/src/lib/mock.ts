@@ -508,6 +508,7 @@ export async function install() {
               cap: 30,
             })),
           );
+          settings.start_with_system = a.startWithSystem as boolean;
           settings.setup_pending = false;
           void download();
           return structuredClone(settings);

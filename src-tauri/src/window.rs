@@ -527,6 +527,7 @@ pub fn setup_packs() -> Vec<PackView> {
 pub async fn setup_finish(
     packs: Vec<String>,
     folder: Option<String>,
+    start_with_system: bool,
     app: AppHandle,
     inbox: State<'_, EngineInbox>,
     paths: State<'_, Paths>,
@@ -550,6 +551,7 @@ pub async fn setup_finish(
             "defaults": { "min_width": min_width, "min_height": min_height },
         },
         "images_dir": images_dir,
+        "start_with_system": start_with_system,
         "setup_pending": false,
     });
     let saved = settings_update(patch, inbox.clone()).await?;

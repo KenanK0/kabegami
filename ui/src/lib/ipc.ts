@@ -72,8 +72,8 @@ export const ipc = {
   installUpdate: () => invoke<void>("update_install"),
 
   packs: () => invoke<PackView[]>("setup_packs"),
-  finishSetup: (packs: string[], folder: string | null) =>
-    invoke<Settings>("setup_finish", { packs, folder }),
+  finishSetup: (packs: string[], folder: string | null, startWithSystem: boolean) =>
+    invoke<Settings>("setup_finish", { packs, folder, startWithSystem }),
 };
 
 /** The problems of a refused settings change (or one made of the error). */

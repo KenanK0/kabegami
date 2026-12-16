@@ -1,5 +1,4 @@
-//! Adapted from `legacy/tests/test_clean.py`. The Python `clean` also migrated old file names and
-//! Reddit images; Kabegami only keeps its core: check the collection again against the rules.
+//! Checking the collection again after the rules changed.
 
 mod common;
 

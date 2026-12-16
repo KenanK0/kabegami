@@ -1,4 +1,4 @@
-//! Ported from `legacy/tests/test_wallhaven.py`: the real client over a scripted transport.
+//! The real client over a scripted transport.
 
 use std::collections::VecDeque;
 

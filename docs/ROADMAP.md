@@ -19,6 +19,9 @@ slideshow, then add the palette and the polished interface.
 Work happens on the `kabegami` branch, with one commit at the end of each step. Each step ends
 with the checks listed under it.
 
+The notes below often mention the Python script that Kabegami replaced (`legacy/`), and the import
+of its data. Both were removed before publication.
+
 ---
 
 ## Step 1: foundations ✅
@@ -596,7 +599,7 @@ more sources.
   Dependencies are optimised even in debug builds (see the root `Cargo.toml`), so image and SQLite
   tests stay fast.
 - `cargo test -p kabegami-core --no-fail-fast` runs every test file even when one fails.
-- `cargo run -p kabegami-core --example fetch -- <folder> [--config <config.yaml>] [work...]`
+- `cargo run -p kabegami-core --example fetch -- <folder> [work...]`
   runs one real download into `<folder>`, never into the real wallpaper folder. Run it twice to
   see the cycle carry on.
 - Don't edit Rust through shell scripts (`sed`, Python heredocs): they turned `\b` into a

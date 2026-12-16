@@ -127,7 +127,6 @@ fn bench(pictures: &[(&str, &str)]) -> Bench {
         logs: data.join("logs"),
         thumbs: data.join("thumbs"),
         default_images: images.clone(),
-        data,
     };
     let mut settings = AppSettings::default();
     settings.downloads.mode = DownloadMode::Manual;

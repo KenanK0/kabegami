@@ -1,5 +1,4 @@
 //! One download run: fill every work up to its quota, then rotate out the oldest beyond its cap.
-//! Ported from `legacy/wallfetch/fetch.py`.
 //!
 //! Searches are pulled one page at a time, only when needed: the number and order of API calls,
 //! and the page each search resumes from, depend on it. The Python generators became small state

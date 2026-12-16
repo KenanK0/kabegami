@@ -1,4 +1,4 @@
-//! Ported from `legacy/tests/test_filters.py`.
+//! What is accepted, what is refused, and why.
 
 mod common;
 

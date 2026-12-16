@@ -1,9 +1,7 @@
 //! The starter packs offered on the first run.
 
 use std::collections::HashSet;
-use std::path::Path;
 
-use kabegami_core::legacy_import::LegacyConfig;
 use kabegami_core::packs;
 use kabegami_core::settings::{Defaults, Kind};
 
@@ -40,28 +38,6 @@ fn no_two_works_share_a_name_in_either_language() {
             }
         }
     }
-}
-
-#[test]
-fn the_anime_and_games_packs_are_the_fetchers_own_list() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../legacy/config.yaml");
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return; // the legacy folder is not shipped with the sources everywhere
-    };
-    let legacy = LegacyConfig::parse(&text, Path::new(".")).unwrap().config;
-    let ids = ["anime".to_string(), "games".to_string()];
-    let from_packs = packs::works_of(&ids, "fr", &legacy.defaults);
-    let names_tags = |works: &[kabegami_core::settings::Work]| -> Vec<(String, Kind, Vec<u32>)> {
-        works
-            .iter()
-            .map(|w| (w.name.clone(), w.kind, w.tags.clone()))
-            .collect()
-    };
-    let mut expected = names_tags(&legacy.works);
-    let mut got = names_tags(&from_packs);
-    expected.sort_by(|a, b| a.0.cmp(&b.0));
-    got.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(got, expected);
 }
 
 #[test]
